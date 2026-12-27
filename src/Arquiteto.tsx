@@ -15,9 +15,10 @@ import type { Pedir } from './App.tsx';
 import { CartaoDecisao } from './Decisoes.tsx';
 import { Avatar } from './Avatar.tsx';
 import { Campo, nomeDoAnexo } from './Campo.tsx';
+import { Escolha } from './Escolha.tsx';
 import { NomeModelo } from './Logo.tsx';
 import { useState } from 'react';
-import { api, chamadas, FASES, lerRascunho, somarAoRascunho } from './util.ts';
+import { api, chamadas, FASES, guardarRascunho, lerRascunho, responderNoTexto } from './util.ts';
 
 const SUGESTOES = [
   'Analise este projeto e diga em que fase ele está.',
@@ -35,14 +36,27 @@ export function Arquiteto({ retrato, pedir, irAoQuadro, verArquitetura, verArtef
   // Uma pergunta só: a resposta já vai. Com várias, junta tudo para a pessoa enviar de uma vez.
   const responder = (p: Pergunta, opcao: string, sozinha: boolean) => {
     if (sozinha && !lerRascunho(workspace.id).trim()) void enviar(`${p.pergunta} ${opcao}`);
-    else { somarAoRascunho(workspace.id, `${p.pergunta} ${opcao}`); setVez((v) => v + 1); }
+    else { guardarRascunho(workspace.id, responderNoTexto(lerRascunho(workspace.id), p.pergunta, opcao)); setVez((v) => v + 1); }
   };
 
   return (
     <VStack height="100%">
       <ChatLayout
         style={{ flex: 1, minHeight: 0 }}
-        composer={<Campo key={vez} retrato={retrato} pedir={pedir} enviar={enviar} />}
+        composer={
+          <VStack gap={2}>
+            {!estado.modoEscolhido && !retrato.paraConferir.length ? (
+              <VStack width="100%" maxWidth={820} style={{ marginInline: 'auto' }}>
+                <Escolha titulo="Como você quer trabalhar neste projeto?"
+                  opcoes={[
+                    { rotulo: 'Trabalhar sozinho', linha: 'Você pede; ele planeja, constrói, testa e junta na sua branch. Só chama se travar, ou se envolver dinheiro, publicação ou dados de pessoas. Use em pastas suas ou de quem você confia.', escolher: () => void pedir(api.escolherModo(workspace.id, 'autonomo')) },
+                    { rotulo: 'Eu aprovo cada passo', linha: 'Ele espera seu ok em cada decisão, plano e entrega. Dá para trocar quando quiser, embaixo do campo de texto.', escolher: () => void pedir(api.escolherModo(workspace.id, 'acompanhar')) },
+                  ]} />
+              </VStack>
+            ) : null}
+            <Campo key={vez} retrato={retrato} pedir={pedir} enviar={enviar} />
+          </VStack>
+        }
         emptyState={
           <EmptyState
             title="O que vamos construir?"
@@ -51,7 +65,7 @@ export function Arquiteto({ retrato, pedir, irAoQuadro, verArquitetura, verArtef
           />
         }>
         {estado.mensagens.length ? (
-          <ChatMessageList isStreaming={arquitetoPensando}>
+          <ChatMessageList isStreaming={arquitetoPensando} style={{ width: '100%', maxWidth: 820, marginInline: 'auto' }}>
             {estado.mensagens.map((m) => m.autor === 'app' ? (
               <ChatSystemMessage key={m.id}>{m.texto.split('\n')[0]}</ChatSystemMessage>
             ) : m.autor === 'usuario' ? (
@@ -75,17 +89,8 @@ export function Arquiteto({ retrato, pedir, irAoQuadro, verArquitetura, verArtef
                       {m.artefatos?.length ? <HStack gap={3} vAlign="center"><Text color="secondary">{m.artefatos.length === 1 ? 'Fiz uma peça para você ver.' : `Fiz ${m.artefatos.length} peças para você ver.`}</Text><Button size="sm" label="Ver artefatos" onClick={verArtefatos} /></HStack> : null}
                       {m.arquiteturaMudou ? <HStack gap={3} vAlign="center"><Text color="secondary">Atualizei o desenho do sistema.</Text><Button size="sm" label="Ver arquitetura" onClick={verArquitetura} /></HStack> : null}
                       {m.perguntas?.map((p) => (
-                        <Card key={p.pergunta} variant="muted">
-                          <VStack gap={2}>
-                            <Text weight="semibold">{p.pergunta}</Text>
-                            <Text type="supporting" color="secondary">{p.porque}</Text>
-                            {m.id === ultima ? (
-                              <HStack gap={2} wrap="wrap">
-                                {p.opcoes.map((o) => <Button key={o} size="sm" label={o} onClick={() => responder(p, o, m.perguntas!.length === 1)} />)}
-                              </HStack>
-                            ) : null}
-                          </VStack>
-                        </Card>
+                        <Escolha key={p.pergunta} titulo={p.pergunta} porque={p.porque}
+                          opcoes={m.id === ultima ? p.opcoes.map((o) => ({ rotulo: o, escolher: () => responder(p, o, m.perguntas!.length === 1) })) : []} />
                       ))}
                       {m.decisoes?.map((d, i) => (
                         <CartaoDecisao key={d.titulo} d={d} aoDecidir={(aceita) => void pedir(api.decidir(workspace.id, m.id, i, aceita))} />

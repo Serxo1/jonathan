@@ -92,8 +92,8 @@ export const jonathanTheme = {
     "--_astryx-pre-tempo-duration-slow": "700ms",
     "--_astryx-pre-tempo-duration-slow-max": "935ms",
     "--_astryx-motion-tempo": "1",
-    "--font-family-body": "Figtree, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, Helvetica, Arial, sans-serif",
-    "--font-family-heading": "Figtree, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, Helvetica, Arial, sans-serif",
+    "--font-family-body": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", system-ui, sans-serif",
+    "--font-family-heading": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", system-ui, sans-serif",
     "--font-family-code": "ui-monospace, \"SF Mono\", Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
     "--color-syntax-keyword": "light-dark(#6b187c, #efa8ff)",
     "--color-syntax-string": "light-dark(#0b5615, #a4d6a3)",
@@ -170,11 +170,11 @@ export const jonathanTheme = {
     "--color-data-gray-3": "light-dark(#919191, #919191)",
     "--color-data-gray-4": "light-dark(#6a6a6a, #6a6a6a)",
     "--color-data-gray-5": "light-dark(#474747, #474747)",
-    "--color-background-surface": "light-dark(#ffffff, #262626)",
+    "--color-background-surface": "light-dark(#FFFFFF, #1A1A1A)",
     "--color-background-body": "light-dark(#f1f1f1, #1b1b1b)",
-    "--color-background-card": "light-dark(#ffffff, #1b1b1b)",
-    "--color-background-popover": "light-dark(#ffffff, #1b1b1b)",
-    "--color-background-muted": "light-dark(#f1f1f1, #1b1b1b)",
+    "--color-background-card": "light-dark(#FFFFFF, #232323)",
+    "--color-background-popover": "light-dark(#FFFFFF, #242424)",
+    "--color-background-muted": "light-dark(#F3F4F5, #1F1F1F)",
     "--color-background-inverted": "light-dark(#1b1b1b, #ffffff)",
     "--color-background-error-inverted": "light-dark(#af1320, #be4e49)",
     "--color-accent": "light-dark(#0E7490, #22D3EE)",
@@ -183,7 +183,7 @@ export const jonathanTheme = {
     "--color-overlay": "light-dark(#00000080, #000000CC)",
     "--color-overlay-hover": "light-dark(#0000000D, #ffffff0D)",
     "--color-overlay-pressed": "light-dark(#0000001A, #ffffff1A)",
-    "--color-text-primary": "light-dark(#000000, #ffffff)",
+    "--color-text-primary": "light-dark(#141414, #EDEDED)",
     "--color-text-secondary": "light-dark(#474747, #9e9e9e)",
     "--color-text-disabled": "light-dark(#919191, #525252)",
     "--color-text-accent": "light-dark(#0E7490, #22D3EE)",
@@ -584,8 +584,7 @@ export const jonathanTheme = {
     },
     "side-nav-item": {
       "selected": {
-        "backgroundColor": "var(--color-accent-muted)",
-        "color": "var(--color-text-accent)"
+        "backgroundColor": "var(--color-overlay-pressed)"
       }
     }
   },

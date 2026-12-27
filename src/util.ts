@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Ponte } from '../core/api.ts';
 import type { StatusDotVariant } from '@astryxdesign/core/StatusDot';
 import type { Atividade, Tarefa } from '../core/tipos.ts';
@@ -11,12 +11,35 @@ export function somarAoRascunho(chave: string, texto: string) {
   const atual = rascunhos.get(chave) ?? '';
   if (!atual.endsWith(texto)) rascunhos.set(chave, atual ? `${atual}\n${texto}` : texto);
 }
+/** Troca a resposta anterior da mesma pergunta: mudar de ideia não pode mandar as duas. */
+export const responderNoTexto = (texto: string, pergunta: string, opcao: string) =>
+  [...texto.split('\n').filter((l) => l.trim() && !l.startsWith(`${pergunta} `)), `${pergunta} ${opcao}`].join('\n');
 /** Resultado da última entrega de cada projeto, para não se perder se a pessoa trocar de tela durante o envio. */
 export const entregas = new Map<string, string>();
+export const guardarRascunho = (chave: string, texto: string) => { rascunhos.set(chave, texto); };
 export const lerRascunho = (chave: string) => rascunhos.get(chave) ?? '';
 export function useRascunho(chave: string): [string, (v: string) => void] {
   const [valor, setValor] = useState(() => rascunhos.get(chave) ?? '');
   return [valor, (v) => { rascunhos.set(chave, v); setValor(v); }];
+}
+
+/** Se a janela tem pelo menos esta largura. */
+export function useLargura(minima: number): boolean {
+  const [cabe, setCabe] = useState(() => window.innerWidth >= minima);
+  useEffect(() => {
+    const m = window.matchMedia(`(min-width: ${minima}px)`);
+    const ver = () => setCabe(m.matches);
+    ver();
+    m.addEventListener('change', ver);
+    return () => m.removeEventListener('change', ver);
+  }, [minima]);
+  return cabe;
+}
+
+/** Como a pessoa deixou a janela. */
+export function usePreferencia(nome: string, inicial: boolean): [boolean, (f: (v: boolean) => boolean) => void] {
+  const [valor, setValor] = useState(() => { const v = localStorage.getItem(nome); return v === null ? inicial : v === '1'; });
+  return [valor, (f) => setValor((v) => { const n = f(v); localStorage.setItem(nome, n ? '1' : '0'); return n; })];
 }
 
 /** Anexos ainda não enviados, por projeto. */

@@ -5,9 +5,9 @@ import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Icon } from '@astryxdesign/core/Icon';
 import { HStack, StackItem, VStack } from '@astryxdesign/core/Layout';
-import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav';
+import { SideNav, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav';
 import { useToast } from '@astryxdesign/core/Toast';
-import { BookOpenIcon, PhotoIcon, ChatBubbleLeftRightIcon, CodeBracketIcon, CubeTransparentIcon, FolderPlusIcon, LightBulbIcon, ScaleIcon, UsersIcon, ViewColumnsIcon } from '@heroicons/react/24/outline';
+import { BookOpenIcon, PhotoIcon, ChatBubbleLeftRightIcon, CodeBracketIcon, CubeTransparentIcon, FolderPlusIcon, LightBulbIcon, PlusIcon, ScaleIcon, UsersIcon, ViewColumnsIcon } from '@heroicons/react/24/outline';
 import { useCallback, useEffect, useState } from 'react';
 import type { Api } from '../core/api.ts';
 import type { Retrato, Workspace } from '../core/tipos.ts';
@@ -20,13 +20,14 @@ import { Conexoes } from './Conexoes.tsx';
 import { Decisoes } from './Decisoes.tsx';
 import { Equipe } from './Equipe.tsx';
 import { Memoria } from './Memoria.tsx';
-import marca from './logos/jonathan.png';
+import { Controles, type Navegacao } from './Janela.tsx';
+import { Painel } from './Painel.tsx';
 import { Projetos } from './Projetos.tsx';
 import { Quadro } from './Quadro.tsx';
 import { Topo } from './Topo.tsx';
-import { api, somarAoRascunho } from './util.ts';
+import { api, somarAoRascunho, useLargura, usePreferencia } from './util.ts';
 
-type Tela = 'brainstorm' | 'arquiteto' | 'quadro' | 'arquitetura' | 'decisoes' | 'artefatos' | 'memoria' | 'codigo' | 'equipe';
+export type Tela = 'brainstorm' | 'arquiteto' | 'quadro' | 'arquitetura' | 'decisoes' | 'artefatos' | 'memoria' | 'codigo' | 'equipe';
 export type Sistema = Awaited<ReturnType<Api['sistema']>>;
 /** Executa um pedido ao motor e mostra o erro, se houver. */
 export type Pedir = (acao: Promise<unknown>) => Promise<boolean>;
@@ -36,8 +37,12 @@ export function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [atual, setAtual] = useState<string | null>(null);
   const [retratos, setRetratos] = useState<Record<string, Retrato>>({});
-  const [tela, setTela] = useState<Tela>('arquiteto');
-  const [recolhido, setRecolhido] = useState(false);
+  const [passos, setPassos] = useState<{ lista: Tela[]; em: number }>({ lista: ['arquiteto'], em: 0 });
+  const tela = passos.lista[passos.em]!;
+  const setTela = (t: Tela) => setPassos((p) => (p.lista[p.em] === t ? p : { lista: [...p.lista.slice(0, p.em + 1), t].slice(-50), em: Math.min(p.em + 1, 49) }));
+  const [lateral, setLateral] = usePreferencia('lateral', true);
+  const larga = useLargura(1100); // abaixo disto o resumo espremeria a conversa
+  const [painel, setPainel] = usePreferencia('painel', window.innerWidth >= 1240);
   const [sistema, setSistema] = useState<Sistema | null>(null);
 
   const pedir: Pedir = useCallback(async (acao) => {
@@ -71,6 +76,12 @@ export function App() {
     return api.aoMudar(guardar);
   }, []);
 
+  useEffect(() => {
+    const tecla = (e: KeyboardEvent) => { if (e.metaKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setLateral((v) => !v); } };
+    window.addEventListener('keydown', tecla);
+    return () => window.removeEventListener('keydown', tecla);
+  }, []);
+
   // As cotas mudam a cada uso, então a tela relê ao ser aberta.
   useEffect(() => { if (tela === 'equipe') void lerSistema(); }, [tela, lerSistema]);
 
@@ -89,16 +100,30 @@ export function App() {
   const titulo = grupos.flatMap(([, l]) => l).find(([id]) => id === tela)![1];
   const novaConversa = async () => { if (atual && await pedir(api.novaConversa(atual))) avisar({ type: 'info', body: 'Conversa guardada em .jonathan/conversas. Decisões, memória e quadro continuam valendo.' }); };
 
+  const podeRecomecar = !!retrato?.estado.mensagens.length && !retrato.arquitetoPensando && !retrato.fazendo;
+  // Nas outras telas o conteúdo precisa da largura toda.
+  const conversa = larga && (tela === 'arquiteto' || tela === 'brainstorm');
+  const navegacao: Navegacao = {
+    lateral, alternar: () => setLateral((v) => !v),
+    voltar: passos.em > 0 ? () => setPassos((p) => ({ ...p, em: p.em - 1 })) : undefined,
+    avancar: passos.em < passos.lista.length - 1 ? () => setPassos((p) => ({ ...p, em: p.em + 1 })) : undefined,
+  };
+
   return (
+    <>
     <AppShell
-      contentPadding={0}
+      contentPadding={0} hiddenRegions={lateral ? [] : ['sideNav']}
       sideNav={
         <SideNav
-          collapsible={{ buttonLabel: 'Recolher menu', isCollapsed: recolhido, onCollapsedChange: setRecolhido }}
-          resizable={{ defaultWidth: 248, minWidth: 200, maxWidth: 360 }}
-          header={<SideNavHeading heading="Jonathan" icon={<img src={marca} alt="" width={28} height={28} />} />}
-          topContent={<Projetos lista={workspaces} atual={workspaces.find((w) => w.id === atual)} recolhido={recolhido} abrir={abrir} novo={() => void novo()} esquecer={(w) => void esquecer(w)} />}
-          footer={<Conexoes sistema={sistema} recolhido={recolhido} verEquipe={() => { if (retrato) setTela('equipe'); }} />}>
+          resizable={{ defaultWidth: 256, minWidth: 220, maxWidth: 360 }}
+          header={<HStack className="arrastar" height={32} />}
+          topContent={<Projetos lista={workspaces} atual={workspaces.find((w) => w.id === atual)} abrir={abrir} novo={() => void novo()} esquecer={(w) => void esquecer(w)} />}
+          footer={<Conexoes sistema={sistema} verEquipe={() => { if (retrato) setTela('equipe'); }} />}>
+          {retrato ? (
+            <SideNavSection title="Começar" isHeaderHidden>
+              <SideNavItem label="Nova conversa" icon={PlusIcon} isDisabled={!podeRecomecar} onClick={() => { setTela('arquiteto'); void novaConversa(); }} />
+            </SideNavSection>
+          ) : null}
           {retrato ? grupos.map(([nome, itens]) => (
             <SideNavSection key={nome} title={nome}>
               {itens.map(([id, label, icon]) => (
@@ -112,7 +137,7 @@ export function App() {
         </SideNav>
       }>
       {!retrato ? (
-        <VStack height="100%" vAlign="center" hAlign="center">
+        <VStack height="100%" vAlign="center" hAlign="center" className="arrastar">
           <EmptyState
             icon={<Icon icon={FolderPlusIcon} size="lg" color="secondary" />}
             title="Comece por um projeto"
@@ -123,7 +148,7 @@ export function App() {
       ) : (
         <VStack height="100%">
           <Topo titulo={titulo} retrato={retrato} pedir={pedir} editores={sistema?.editores ?? []}
-            novaConversa={tela === 'arquiteto' && retrato.estado.mensagens.length && !retrato.arquitetoPensando ? () => void novaConversa() : undefined} />
+            semLateral={!lateral} painel={conversa ? painel : undefined} alternarPainel={() => setPainel((v) => !v)} />
           {retrato.problema ? <Banner container="section" status="error" title={retrato.problema} /> : null}
           {retrato.paraConferir.length ? (
             <Banner
@@ -137,19 +162,8 @@ export function App() {
               }
             />
           ) : null}
-          {!retrato.estado.modoEscolhido && !retrato.paraConferir.length ? (
-            <Banner
-              container="section" status="info" title="Como você quer trabalhar neste projeto?"
-              description="Sozinho: você faz o pedido, e o app planeja, constrói, testa e junta na sua branch. Outra IA confere cada passo no seu lugar, e ele só chama se travar ou se envolver dinheiro, publicação ou dados de pessoas. Use em pastas suas ou de quem você confia. Você pode mudar depois em Código e verificações."
-              endContent={
-                <HStack gap={2}>
-                  <Button label="Quero acompanhar" onClick={() => void pedir(api.escolherModo(retrato.workspace.id, 'acompanhar'))} />
-                  <Button label="Trabalhar sozinho" variant="primary" onClick={() => void pedir(api.escolherModo(retrato.workspace.id, 'autonomo'))} />
-                </HStack>
-              }
-            />
-          ) : null}
-          <StackItem size="fill" style={{ minHeight: 0 }}>
+          <HStack style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+          <StackItem size="fill" style={{ minHeight: 0, minWidth: 0 }}>
             {tela === 'arquiteto' ? <Arquiteto key={retrato.workspace.id} retrato={retrato} pedir={pedir} irAoQuadro={() => setTela('quadro')} verArtefatos={() => setTela('artefatos')} verArquitetura={() => setTela('arquitetura')} />
               : tela === 'quadro' ? <Quadro key={retrato.workspace.id} retrato={retrato} pedir={pedir} irAoArquiteto={() => setTela('arquiteto')} />
               : tela === 'brainstorm' ? <Brainstorm key={retrato.workspace.id} retrato={retrato} pedir={pedir} irAoArquiteto={levarAoArquiteto} />
@@ -160,8 +174,13 @@ export function App() {
               : tela === 'decisoes' ? <Decisoes retrato={retrato} />
               : <Equipe retrato={retrato} sistema={sistema} pedir={pedir} atualizar={lerSistema} />}
           </StackItem>
+          {painel && conversa ? <Painel retrato={retrato} pedir={pedir} irPara={setTela} /> : null}
+          </HStack>
         </VStack>
       )}
     </AppShell>
+    {/* Depois do restante: o Electron aplica as áreas de arrastar na ordem do documento. */}
+    <Controles {...navegacao} />
+    </>
   );
 }

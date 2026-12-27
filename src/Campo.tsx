@@ -1,11 +1,10 @@
-import { ChatComposer, ChatComposerInput, type ChatComposerTrigger } from '@astryxdesign/core/Chat';
-import { DropdownMenu, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@astryxdesign/core/DropdownMenu';
+import { ChatComposer, ChatComposerInput, ChatSendButton, type ChatComposerTrigger } from '@astryxdesign/core/Chat';
+import { DropdownMenu, DropdownMenuDivider, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@astryxdesign/core/DropdownMenu';
 import { Icon } from '@astryxdesign/core/Icon';
-import { IconButton } from '@astryxdesign/core/IconButton';
-import { HStack } from '@astryxdesign/core/Layout';
+import { HStack, StackItem, VStack } from '@astryxdesign/core/Layout';
 import { Token } from '@astryxdesign/core/Token';
 import { createStaticSource } from '@astryxdesign/core/Typeahead';
-import { CommandLineIcon, CpuChipIcon, HandRaisedIcon, PaperClipIcon, SparklesIcon } from '@heroicons/react/24/outline';
+import { CpuChipIcon, HandRaisedIcon, PaperClipIcon, PlusIcon, SparklesIcon } from '@heroicons/react/24/outline';
 import { useMemo, useRef } from 'react';
 import type { Autonomia, Retrato, Ritmo } from '../core/tipos.ts';
 import type { Pedir } from './App.tsx';
@@ -51,36 +50,46 @@ export function Campo({ retrato, pedir, enviar }: { retrato: Retrato; pedir: Ped
   }], []);
 
   return (
-    <ChatComposer
-      value={rascunho} onChange={setRascunho} onSubmit={mandar}
-      isStopShown={arquitetoPensando} onStop={() => void pedir(api.pararConversa(workspace.id))}
-      placeholder="Descreva o que você quer construir ou decidir"
-      drawer={anexos.length ? <HStack gap={2} wrap="wrap">{anexos.map((a) => <Token key={a} label={nomeDoAnexo(a)} onRemove={() => setAnexos((v) => v.filter((x) => x !== a))} />)}</HStack> : undefined}
-      // Sem isto, Enter durante uma resposta limparia o texto sem enviar.
-      input={<ChatComposerInput triggers={barra} onFiles={(l) => void anexar(l)} onKeyDown={(e) => { if (arquitetoPensando && e.key === 'Enter' && !e.shiftKey) e.preventDefault(); }} />}
-      footerActions={
-        <HStack gap={1} vAlign="center" wrap="wrap">
-          <input ref={arquivo} type="file" multiple hidden aria-hidden tabIndex={-1} accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.txt,.md,.csv,.json,.log"
-            onChange={(e) => { void anexar([...(e.target.files ?? [])]); e.target.value = ''; }} />
-          <IconButton size="sm" variant="ghost" label="Anexar arquivo ou imagem" tooltip="Anexar arquivo ou imagem. Também dá para colar ou arrastar." icon={<Icon icon={PaperClipIcon} size="sm" />} onClick={() => arquivo.current?.click()} />
-          <DropdownMenu button={{ label: 'Comandos', isIconOnly: true, size: 'sm', variant: 'ghost', tooltip: 'Comandos. Também dá para digitar /', icon: <Icon icon={CommandLineIcon} size="sm" /> }} hasChevron={false} placement="above" menuWidth={280}>
-            {COMANDOS.map((c) => <DropdownMenuItem key={c.id} label={`/${c.label}`} description={c.oque} onClick={() => setRascunho(rascunho.trim() ? `${rascunho}\n${c.texto}` : c.texto)} />)}
-          </DropdownMenu>
-          <DropdownMenu button={{ label: MODOS[config.autonomia][0], size: 'sm', variant: 'ghost', tooltip: 'Quanto o Jonathan decide sem perguntar', icon: <Icon icon={config.autonomia === 'autonomo' ? SparklesIcon : HandRaisedIcon} size="sm" /> }} placement="above" menuWidth={300}>
-            <DropdownMenuRadioGroup label="Autonomia" value={config.autonomia} onChange={(v) => void pedir(api.escolherModo(workspace.id, v === 'autonomo' ? 'autonomo' : 'acompanhar'))}>
-              {(['autonomo', 'acompanhar'] as const).map((m) => <DropdownMenuRadioItem key={m} value={m} label={MODOS[m][0]} description={MODOS[m][1]} />)}
+    <VStack gap={1.5} width="100%" maxWidth={820} style={{ marginInline: 'auto' }}>
+      <input ref={arquivo} type="file" multiple hidden aria-hidden tabIndex={-1} accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.txt,.md,.csv,.json,.log"
+        onChange={(e) => { void anexar([...(e.target.files ?? [])]); e.target.value = ''; }} />
+      <ChatComposer
+        className="campo" density="compact"
+        value={rascunho} onChange={setRascunho} onSubmit={mandar}
+        isStopShown={arquitetoPensando} onStop={() => void pedir(api.pararConversa(workspace.id))}
+        placeholder="Peça algo ou digite / para ver os comandos"
+        drawer={anexos.length ? <HStack gap={2} wrap="wrap" paddingBlock={2}>{anexos.map((a) => <Token key={a} label={nomeDoAnexo(a)} onRemove={() => setAnexos((v) => v.filter((x) => x !== a))} />)}</HStack> : undefined}
+        sendButton={<></>}
+        input={
+          <HStack gap={1} vAlign="end">
+            <DropdownMenu button={{ label: 'Anexar ou usar um comando', isIconOnly: true, size: 'sm', variant: 'ghost', icon: <Icon icon={PlusIcon} size="sm" /> }} hasChevron={false} placement="above" menuWidth={300} menuMaxHeight={440}>
+              <DropdownMenuItem icon={PaperClipIcon} label="Anexar arquivo ou imagem" description="Também dá para colar ou arrastar" onClick={() => arquivo.current?.click()} />
+              <DropdownMenuDivider />
+              {COMANDOS.map((c) => <DropdownMenuItem key={c.id} label={`/${c.label}`} description={c.oque} onClick={() => setRascunho(rascunho.trim() ? `${rascunho}\n${c.texto}` : c.texto)} />)}
+            </DropdownMenu>
+            <StackItem size="fill" style={{ minWidth: 0, alignSelf: 'center' }}>
+              {/* Sem o bloqueio, Enter durante uma resposta limparia o texto sem enviar. */}
+              <ChatComposerInput triggers={barra} onFiles={(l) => void anexar(l)} onKeyDown={(e) => { if (arquitetoPensando && e.key === 'Enter' && !e.shiftKey) e.preventDefault(); }} />
+            </StackItem>
+            <ChatSendButton />
+          </HStack>
+        }
+      />
+      <HStack gap={1} vAlign="center" hAlign="between">
+        <DropdownMenu button={{ label: MODOS[config.autonomia][0], size: 'sm', variant: 'ghost', tooltip: 'Quanto o Jonathan decide sem perguntar', icon: <Icon icon={config.autonomia === 'autonomo' ? SparklesIcon : HandRaisedIcon} size="sm" /> }} placement="above" menuWidth={320}>
+          <DropdownMenuRadioGroup label="Autonomia" value={config.autonomia} onChange={(v) => void pedir(api.escolherModo(workspace.id, v === 'autonomo' ? 'autonomo' : 'acompanhar'))}>
+            {(['autonomo', 'acompanhar'] as const).map((m) => <DropdownMenuRadioItem key={m} value={m} label={MODOS[m][0]} description={MODOS[m][1]} />)}
+          </DropdownMenuRadioGroup>
+        </DropdownMenu>
+        {maquina ? (
+          <DropdownMenu button={{ label: `Uso do Mac: ${RITMOS[maquina.ritmo][0].toLowerCase()}`, size: 'sm', variant: 'ghost', tooltip: 'Quanto do computador os agentes podem ocupar', icon: <Icon icon={CpuChipIcon} size="sm" /> }} placement="above" alignment="end" menuWidth={300}>
+            <DropdownMenuRadioGroup label="Uso do computador" value={maquina.ritmo} onChange={(v) => void pedir(api.definirRitmo(v as Ritmo))}>
+              {(['leve', 'equilibrado', 'maximo'] as const).map((r) => <DropdownMenuRadioItem key={r} value={r} label={RITMOS[r][0]} description={RITMOS[r][1]} />)}
             </DropdownMenuRadioGroup>
           </DropdownMenu>
-          {maquina ? (
-            <DropdownMenu button={{ label: RITMOS[maquina.ritmo][0], size: 'sm', variant: 'ghost', tooltip: 'Quanto do computador os agentes podem ocupar', icon: <Icon icon={CpuChipIcon} size="sm" /> }} placement="above" menuWidth={300}>
-              <DropdownMenuRadioGroup label="Uso do computador" value={maquina.ritmo} onChange={(v) => void pedir(api.definirRitmo(v as Ritmo))}>
-                {(['leve', 'equilibrado', 'maximo'] as const).map((r) => <DropdownMenuRadioItem key={r} value={r} label={RITMOS[r][0]} description={RITMOS[r][1]} />)}
-              </DropdownMenuRadioGroup>
-            </DropdownMenu>
-          ) : null}
-        </HStack>
-      }
-    />
+        ) : null}
+      </HStack>
+    </VStack>
   );
 }
 /** Tira a pasta e o código que evita nomes repetidos. */

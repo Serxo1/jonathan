@@ -1,0 +1,22 @@
+/* O que só a janela do Mac pede e nenhum componente cobre: transparência, área de arrastar e o campo de uma linha. */
+html, body, #raiz { background: transparent; height: 100%; }
+.astryx-app-shell { background: transparent; }
+/* A lateral deixa passar o desfoque do sistema; o restante é opaco. */
+.astryx-app-shell-sidenav { background: light-dark(rgb(246 247 249 / .62), rgb(22 27 34 / .66)); box-shadow: inset -1px 0 var(--color-border); }
+.astryx-side-nav { background: transparent; }
+
+.arrastar { -webkit-app-region: drag; }
+.arrastar :is(button, a, input, [role='button'], [tabindex], [popover]) { -webkit-app-region: no-drag; }
+/* Os controles ficam por cima das áreas de arrastar, mas fora delas: sem isto o clique moveria a janela. */
+.controles, .controles *, [popover]:popover-open, dialog[open] { -webkit-app-region: no-drag; }
+
+/* No centro dos botões do macOS (ver trafficLightPosition em electron/main.ts). */
+.controles { position: fixed; z-index: 5; inset-block-start: 0; inset-inline-start: 84px; height: 44px; }
+.topo { min-height: 44px; }
+
+* { scrollbar-width: thin; scrollbar-color: light-dark(rgb(0 0 0 / .22), rgb(255 255 255 / .2)) transparent; }
+
+.painel { background: var(--color-background-surface); border-inline-start: 1px solid var(--color-border); }
+
+/* O campo tem um botão de enviar próprio, na mesma linha do texto; a linha de rodapé do componente ficaria vazia. */
+.campo > div:last-child > div:last-child { display: none; }

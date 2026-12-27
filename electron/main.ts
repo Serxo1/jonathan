@@ -257,6 +257,8 @@ function abrirNoNavegador(url: string) {
 function criarJanela() {
   janela = new BrowserWindow({
     width: 1360, height: 860, minWidth: 900, minHeight: 600, title: 'Jonathan', show: false,
+    // A barra de título some e a lateral deixa passar o desfoque do sistema.
+    titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 15 }, vibrancy: 'sidebar', visualEffectState: 'followWindow', backgroundColor: '#00000000',
     webPreferences: { preload: join(import.meta.dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   if (!process.env.JONATHAN_OCULTO) janela.once('ready-to-show', () => janela?.show());

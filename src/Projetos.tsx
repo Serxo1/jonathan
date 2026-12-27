@@ -7,16 +7,14 @@ import { ChevronUpDownIcon, FolderIcon, FolderPlusIcon, XMarkIcon } from '@heroi
 import type { Workspace } from '../core/tipos.ts';
 
 /** Projeto aberto e a troca entre projetos. Tudo no menu abaixo pertence a ele. */
-export function Projetos({ lista, atual, recolhido, abrir, novo, esquecer }: {
-  lista: Workspace[]; atual?: Workspace; recolhido: boolean; abrir: (id: string) => void; novo: () => void; esquecer: (w: Workspace) => void;
+export function Projetos({ lista, atual, abrir, novo, esquecer }: {
+  lista: Workspace[]; atual?: Workspace; abrir: (id: string) => void; novo: () => void; esquecer: (w: Workspace) => void;
 }) {
   const nome = atual?.nome ?? 'Escolher projeto';
   return (
     <DropdownMenu
       menuWidth={232}
-      renderTrigger={(p) => recolhido
-        ? <Button {...p} label={nome} isIconOnly icon={<Icon icon={FolderIcon} size="sm" />} />
-        : (
+      renderTrigger={(p) => (
           <Button {...p} label={`Projeto: ${nome}`} style={{ width: '100%', containerType: 'inline-size' }}>
             <HStack gap={2} vAlign="center" style={{ width: '100cqi' }}>
               <Icon icon={FolderIcon} size="sm" />

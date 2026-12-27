@@ -6,9 +6,9 @@ import { Theme } from '@astryxdesign/core/theme';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';
-import '@astryxdesign/theme-neutral/fonts.css';
 import { jonathanTheme } from './tema/jonathan.js';
 import './tema/jonathan.css';
+import './janela.css';
 
 createRoot(document.getElementById('raiz')!).render(
   <StrictMode>

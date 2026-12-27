@@ -1,10 +1,10 @@
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Card } from '@astryxdesign/core/Card';
-import { ChatComposer, ChatComposerInput, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList, ChatMessageMetadata, ChatToolCalls } from '@astryxdesign/core/Chat';
+import { ChatComposer, ChatComposerInput, ChatSendButton, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList, ChatMessageMetadata, ChatToolCalls } from '@astryxdesign/core/Chat';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Grid } from '@astryxdesign/core/Grid';
-import { HStack, VStack } from '@astryxdesign/core/Layout';
+import { HStack, StackItem, VStack } from '@astryxdesign/core/Layout';
 import { Markdown } from '@astryxdesign/core/Markdown';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { Heading, Text } from '@astryxdesign/core/Text';
@@ -12,8 +12,9 @@ import type { Ideia, MensagemBrainstorm, Pergunta, ResumoProjeto, Retrato } from
 import type { Pedir } from './App.tsx';
 import { Lista } from './Arquiteto.tsx';
 import { Avatar } from './Avatar.tsx';
+import { Escolha } from './Escolha.tsx';
 import { NomeModelo } from './Logo.tsx';
-import { api, chamadas, useRascunho } from './util.ts';
+import { api, chamadas, useRascunho, responderNoTexto } from './util.ts';
 
 const SUGESTOES = [
   'Tenho uma ideia, mas ainda está solta. Me ajude a dar forma a ela.',
@@ -40,7 +41,7 @@ export function Brainstorm({ retrato, pedir, irAoArquiteto }: { retrato: Retrato
     void pedir(api.brainstormar(workspace.id, texto.trim())).then((ok) => { if (!ok) setRascunho(texto); });
   };
   const anotar = (linha: string) => setRascunho(`${rascunho ? `${rascunho}\n` : ''}${linha}`);
-  const responder = (p: Pergunta, opcao: string) => anotar(`${p.pergunta} ${opcao}`);
+  const responder = (p: Pergunta, opcao: string) => setRascunho(responderNoTexto(rascunho, p.pergunta, opcao));
   const escolher = (i: Ideia) => anotar(`Quero seguir pela ideia "${i.titulo}".`);
 
   return (
@@ -48,13 +49,24 @@ export function Brainstorm({ retrato, pedir, irAoArquiteto }: { retrato: Retrato
       <ChatLayout
         style={{ flex: 1, minHeight: 0 }}
         composer={
-          <ChatComposer
-            value={rascunho} onChange={setRascunho} onSubmit={enviar}
-            isStopShown={brainstormPensando} onStop={() => void pedir(api.pararBrainstorm(workspace.id))}
-            placeholder="Conte a ideia, o problema ou a dúvida"
-            // Sem isto, Enter durante uma resposta limparia o texto sem enviar.
-            input={<ChatComposerInput onKeyDown={(e) => { if (brainstormPensando && e.key === 'Enter' && !e.shiftKey) e.preventDefault(); }} />}
-          />
+          <VStack width="100%" maxWidth={820} style={{ marginInline: 'auto' }}>
+            <ChatComposer
+              className="campo" density="compact"
+              value={rascunho} onChange={setRascunho} onSubmit={enviar}
+              isStopShown={brainstormPensando} onStop={() => void pedir(api.pararBrainstorm(workspace.id))}
+              placeholder="Conte a ideia, o problema ou a dúvida"
+              sendButton={<></>}
+              input={
+                <HStack gap={1} vAlign="end" paddingInlineStart={2}>
+                  <StackItem size="fill" style={{ minWidth: 0, alignSelf: 'center' }}>
+                    {/* Sem o bloqueio, Enter durante uma resposta limparia o texto sem enviar. */}
+                    <ChatComposerInput onKeyDown={(e) => { if (brainstormPensando && e.key === 'Enter' && !e.shiftKey) e.preventDefault(); }} />
+                  </StackItem>
+                  <ChatSendButton />
+                </HStack>
+              }
+            />
+          </VStack>
         }
         emptyState={
           <EmptyState
@@ -64,7 +76,7 @@ export function Brainstorm({ retrato, pedir, irAoArquiteto }: { retrato: Retrato
           />
         }>
         {mensagens.length ? (
-          <ChatMessageList isStreaming={brainstormPensando}>
+          <ChatMessageList isStreaming={brainstormPensando} style={{ width: '100%', maxWidth: 820, marginInline: 'auto' }}>
             {mensagens.map((m) => m.autor === 'usuario' ? (
               <ChatMessage key={m.id} sender="user">
                 <ChatMessageBubble><Text style={{ whiteSpace: 'pre-wrap' }}>{m.texto}</Text></ChatMessageBubble>
@@ -79,17 +91,7 @@ export function Brainstorm({ retrato, pedir, irAoArquiteto }: { retrato: Retrato
                       <Markdown density="compact" headingLevelStart={3}>{m.texto}</Markdown>
                       {m.ideias?.length ? <Ideias ideias={m.ideias} aoEscolher={escolher} /> : null}
                       {m.perguntas?.map((p) => (
-                        <Card key={p.pergunta} variant="muted">
-                          <VStack gap={2}>
-                            <Text weight="semibold">{p.pergunta}</Text>
-                            <Text type="supporting" color="secondary">{p.porque}</Text>
-                            {m.id === ultima ? (
-                              <HStack gap={2} wrap="wrap">
-                                {p.opcoes.map((o) => <Button key={o} size="sm" label={o} onClick={() => responder(p, o)} />)}
-                              </HStack>
-                            ) : null}
-                          </VStack>
-                        </Card>
+                        <Escolha key={p.pergunta} titulo={p.pergunta} porque={p.porque} opcoes={m.id === ultima ? p.opcoes.map((o) => ({ rotulo: o, escolher: () => responder(p, o) })) : []} />
                       ))}
                       {m.resumo ? <CartaoResumo m={m} retrato={retrato} pedir={pedir} ultimo={m.id === ultimoResumo} irAoArquiteto={irAoArquiteto} /> : null}
                     </VStack>
