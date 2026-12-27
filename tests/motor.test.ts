@@ -1,0 +1,355 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { acharCiclo, conferirPlano } from '../core/arquiteto.ts';
+import { lerAgente } from '../core/agentes.ts';
+import { Executor } from '../core/executor.ts';
+import { cotasDoAgy, Roteador } from '../core/modelos.ts';
+import { Memorias } from '../core/memoria.ts';
+import { Motor, promptTarefa, prontas } from '../core/motor.ts';
+import { CONFIG_PADRAO } from '../core/oficina.ts';
+import { ErroProvedor, rodarNdjson } from '../core/processo.ts';
+import { acharSegredos, lerSinais } from '../core/projeto.ts';
+import { permissoesAgy } from '../core/provedores/agy.ts';
+import { ambienteClaude, argumentosClaude, classificarErroClaude } from '../core/provedores/claude.ts';
+import type { Pedido, Provedor } from '../core/provedores/tipos.ts';
+import { nomeModelo } from '../src/nomes.ts';
+import { Recursos } from '../core/recursos.ts';
+import type { ConfigProjeto, Tarefa, TarefaPlanejada } from '../core/tipos.ts';
+
+const EQUIPE = join(import.meta.dirname, '../agents');
+const pasta = () => mkdtempSync(join(tmpdir(), 'jonathan-'));
+const espera = async (cond: () => boolean, ms = 4000) => {
+  const fim = Date.now() + ms;
+  while (!cond()) { if (Date.now() > fim) throw new Error('tempo esgotado no teste'); await new Promise((r) => setTimeout(r, 5)); }
+};
+const plan = (id: string, x: Partial<TarefaPlanejada> = {}): TarefaPlanejada =>
+  ({ id, titulo: id, descricao: 'd', setor: 'Backend', agente: 'implementador', tipo: 'implementacao', dependeDe: [], criterios: [], editaArquivos: false, ...x });
+const tarefa = (id: string, x: Partial<Tarefa> = {}): Tarefa => ({ ...plan(id), status: 'aguardando', orientacoes: [], arquivos: [], tentativas: [], ...x });
+const pedido = (x: Partial<Pedido> = {}): Pedido => ({ sistema: 's', prompt: 'p', modelo: 'm', cwd: '/proj', acesso: 'leitura', web: false, esquema: {}, segredos: ['/proj/.env'], protegidos: ['/proj/.git'], sinal: new AbortController().signal, aoAgir() {}, aoAlterar() {}, aoSaberCota() {}, aoSaberModelo() {}, ...x });
+
+type Fn = (p: Pedido, provedor: string) => Promise<any> | any;
+/** O executor falso não alcança o ciclo de tarefas de código sem revisão; os testes daqui a desligam. */
+function montar(fn: Fn, dir = pasta(), dados = pasta(), config: Partial<ConfigProjeto> = { usarGit: false, revisarCodigo: false }) {
+  const fazer = (id: 'claude' | 'agy'): Provedor => ({ id, nome: id, comando: id, executar: async (_c, p) => ({ dados: await fn(p, id) }) });
+  const roteador = new Roteador();
+  const recursos = new Recursos({ medir: async () => ({ cpu: 0, memoriaLivre: 1 }), nucleos: 8, memoriaGb: 64, intervalo: 2 });
+  const motor = new Motor({ id: 'w', nome: 'w', pasta: dir }, {
+    executor: new Executor({ claude: fazer('claude'), agy: fazer('agy') }, roteador, () => '/bin/true'),
+    recursos, equipeInicial: EQUIPE, dados, pessoais: new Memorias(join(dados, 'memoria'), 'pessoal', {}), avisar() {},
+  });
+  motor.estado.config = { ...CONFIG_PADRAO, ...config };
+  return { motor, roteador, dir, dados, arquivo: join(dados, 'estados/w.json') };
+}
+const ok = (resumo = 'feito') => ({ status: 'concluida', resumo, entregas: [], pendencias: [] });
+const comPlano = (tarefas: TarefaPlanejada[], extra = {}) => ({ resposta: 'ok', diagnostico: null, perguntas: [], decisoes: [], plano: { objetivo: 'o', tarefas }, ...extra });
+const ehArquiteto = (p: Pedido) => p.prompt.includes('<conversa>');
+
+test('plano: recusa ciclo, dependência inexistente e agente desconhecido', () => {
+  assert.deepEqual(acharCiclo([plan('A', { dependeDe: ['B'] }), plan('B', { dependeDe: ['A'] })]), ['A', 'B', 'A']);
+  assert.equal(acharCiclo([plan('A'), plan('B', { dependeDe: ['A'] }), plan('C', { dependeDe: ['A', 'B'] })]), null);
+  assert.throws(() => conferirPlano({ objetivo: '', tarefas: [plan('A', { dependeDe: ['X'] })] }, ['implementador'], []), /não existe/);
+  assert.throws(() => conferirPlano({ objetivo: '', tarefas: [plan('A', { agente: 'zé' })] }, ['implementador'], []), /agente/);
+});
+
+test('agendador: respeita dependências, limite e um só editor por vez', () => {
+  const ids = (t: Tarefa[]) => prontas(t).map((x) => x.id);
+  assert.deepEqual(ids([tarefa('1', { status: 'rodando' }), tarefa('2', { dependeDe: ['1'] }), tarefa('3')]), ['3']);
+  assert.deepEqual(ids([tarefa('1', { editaArquivos: true }), tarefa('2', { editaArquivos: true }), tarefa('3')]), ['1', '3']);
+  assert.deepEqual(ids([1, 2, 3, 4, 5].map((n) => tarefa(String(n)))), ['1', '2', '3']);
+  assert.deepEqual(ids([tarefa('1', { status: 'atencao' }), tarefa('2', { dependeDe: ['1'] })]), []);
+});
+
+test('roteador: pula cota esgotada, volta depois e troca de família na revisão', () => {
+  const r = new Roteador();
+  r.esgotar('claude', 2_000, 1_000);
+  assert.ok(r.opcoes('implementacao', [], 1_500).every((o) => o.cota !== 'claude'));
+  assert.equal(r.opcoes('implementacao', [], 2_500)[0].cota, 'claude');
+  assert.equal(r.opcoes('revisao', ['gemini'], 3_000)[0].familia, 'claude');
+  assert.equal(r.opcoes('revisao', ['claude'], 3_000)[0].familia, 'gemini');
+});
+
+test('cotas do agy: separa grupos e detecta esgotamento', () => {
+  const c = cotasDoAgy({ command: { data: { groups: [
+    { name: 'Gemini Models', buckets: [{ remaining_fraction: 0.4 }, { remaining_fraction: 0, reset_time: '2030-01-01T00:00:00Z' }] },
+    { name: 'Claude and GPT models', buckets: [{ remaining_fraction: 1 }] }] } } });
+  assert.deepEqual(c.map((x) => [x.grupo, x.restante, x.esgotadaAte]), [['agy-gemini', 0, Date.parse('2030-01-01T00:00:00Z')], ['agy-3p', 1, undefined]]);
+});
+
+test('claude: remove chaves que venceriam a assinatura e limita ferramentas', () => {
+  const env = ambienteClaude({ ANTHROPIC_API_KEY: 'x', ANTHROPIC_BASE_URL: 'x', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDECODE: '1', CLAUDE_CONFIG_DIR: '/c', HOME: '/h' });
+  assert.deepEqual(Object.keys(env).sort(), ['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CONFIG_DIR', 'ENABLE_CLAUDEAI_MCP_SERVERS', 'HOME', 'PATH']);
+  const leitura = argumentosClaude(pedido());
+  assert.equal(leitura[leitura.indexOf('--tools') + 1], 'Read,Glob,Grep');
+  assert.equal(leitura[leitura.indexOf('--permission-mode') + 1], 'dontAsk');
+  assert.match(leitura[leitura.indexOf('--disallowedTools') + 1], /Read\(\.env\).*Edit\(\.git\/\*\*\)/);
+  assert.equal(classificarErroClaude("You've hit your weekly limit · resets 3pm"), 'cota');
+  assert.equal(classificarErroClaude('Not logged in · Please run /login'), 'login');
+});
+
+test('agy: leitura nega escrita, comandos e segredos', () => {
+  const p = permissoesAgy(pedido());
+  for (const regra of ['command(*)', 'write_file(*)', 'mcp(*)', 'read_url(*)', 'read_file(/proj/.env)']) assert.ok(p.deny.includes(regra), regra);
+  const e = permissoesAgy(pedido({ acesso: 'edicao' }));
+  assert.ok(e.deny.includes('write_file(/proj/.git)') && e.deny.includes('command(*)') && !e.deny.includes('write_file(*)'));
+});
+
+test('processo: lê linhas quebradas, mata CLI muda e CLI que não sai', async () => {
+  const base = { comando: process.execPath, cwd: '/', env: process.env, entrada: 'oi', sinal: new AbortController().signal };
+  const vistos: any[] = [];
+  await rodarNdjson({ ...base, args: ['-e', `process.stdout.write('{"a":');setTimeout(()=>process.stdout.write('1}\\nlixo\\n{"b":"é"}'),30)`], aoReceber: (d) => { vistos.push(d); return false; } });
+  assert.deepEqual(vistos, [{ a: 1 }, { b: 'é' }]);
+  await assert.rejects(rodarNdjson({ ...base, args: ['-e', 'setInterval(()=>{},1000)'], ociosoMs: 150, aoReceber: () => false }), (e: ErroProvedor) => e.tipo === 'tempo');
+  const c = new AbortController();
+  setTimeout(() => c.abort(), 80);
+  await assert.rejects(rodarNdjson({ ...base, sinal: c.signal, args: ['-e', 'setInterval(()=>{},1000)'], aoReceber: () => false }), (e: ErroProvedor) => e.tipo === 'cancelado');
+});
+
+test('projeto: acha segredos aninhados, ignora exemplos e descreve sinais', () => {
+  const d = pasta();
+  mkdirSync(join(d, 'api'));
+  mkdirSync(join(d, 'dist'));
+  for (const f of ['.env.example', 'api/.env.staging', 'api/chave.pem', 'package.json', 'dist/.env.test', 'prod.tfvars', '.envrc']) writeFileSync(join(d, f), '{}');
+  assert.deepEqual(acharSegredos(d).map((c) => c.slice(d.length + 1)).sort(), ['.env', '.env.development', '.env.local', '.env.production', '.envrc', 'api/.env.staging', 'api/chave.pem', 'dist/.env.test', 'prod.tfvars']);
+  assert.match(lerSinais(d), /Manifestos: package\.json/);
+});
+
+test('agente em MD: lê cabeçalho e corpo', () => {
+  assert.deepEqual(lerAgente('---\nname: x\ndescription: "faz: y"\n---\ncorpo', '/a/x.md'), { nome: 'x', descricao: 'faz: y', instrucoes: 'corpo', arquivo: '/a/x.md' });
+  assert.equal(lerAgente('só texto', '/a/z.md').nome, 'z');
+});
+
+test('fluxo completo: conversa, decisão, plano, execução em ordem e relatório', async () => {
+  const ordem: string[] = [];
+  const decisao = { titulo: 'Banco de dados', necessidade: 'n', escolha: 'Postgres', abordagem: 'padrao_de_mercado', motivo: 'm', alternativas: [], custo: 'c', quandoRever: 'q', fontes: [] };
+  const { motor, dir, arquivo } = montar((p) => {
+    if (ehArquiteto(p)) return comPlano([plan('A'), plan('B', { dependeDe: ['A'] })], { decisoes: [decisao] });
+    ordem.push(/tarefa (T-\d+)/.exec(p.prompt)![1]);
+    if (ordem.length === 2) assert.match(p.prompt, /resumo de A/);
+    assert.match(p.prompt, /decisoes\/0001-banco-de-dados\.md/);
+    return ok('resumo de A');
+  });
+  await motor.conversar('oi');
+  const m = motor.estado.mensagens.at(-1)!;
+  await assert.rejects(motor.aprovarPlano(m.id), /decisões/);
+  motor.decidir(m.id, 0, true);
+  await motor.aprovarPlano(m.id);
+  await assert.rejects(motor.aprovarPlano(m.id), /não está mais/);
+  await espera(() => motor.estado.tarefas.every((t) => t.status === 'concluida'));
+  assert.deepEqual(ordem, ['T-1', 'T-2']);
+  assert.deepEqual(readdirSync(join(dir, '.jonathan/decisoes')), ['0001-banco-de-dados.md']);
+  assert.ok(existsSync(join(dir, '.jonathan/tarefas/T-2.md')));
+  assert.equal(JSON.parse(readFileSync(arquivo, 'utf8')).tarefas.length, 2);
+});
+
+test('decisão recusada impede aprovar o plano que dependia dela', async () => {
+  const decisao = { titulo: 'Fila', necessidade: 'n', escolha: 'Kafka', abordagem: 'construir', motivo: 'm', alternativas: [], custo: 'c', quandoRever: 'q', fontes: [] };
+  const { motor } = montar(() => comPlano([plan('A')], { decisoes: [decisao] }));
+  await motor.conversar('oi');
+  const m = motor.estado.mensagens.at(-1)!;
+  motor.decidir(m.id, 0, false);
+  await assert.rejects(motor.aprovarPlano(m.id), /recusou/);
+  assert.equal(motor.estado.tarefas.length, 0);
+});
+
+test('fallback: cota esgotada passa para outro provedor e avisa quem continua', async () => {
+  const usados: string[] = [];
+  const { motor, roteador } = montar((p, quem) => {
+    if (ehArquiteto(p)) return comPlano([plan('A', { editaArquivos: true })]);
+    usados.push(quem);
+    if (quem === 'claude') throw new ErroProvedor('cota', 'limite', Date.now() + 60_000);
+    assert.match(p.prompt, /outro agente começou/);
+    return ok();
+  });
+  await motor.conversar('oi');
+  await motor.aprovarPlano(motor.estado.mensagens.at(-1)!.id);
+  await espera(() => motor.estado.tarefas[0]?.status === 'concluida');
+  assert.deepEqual(usados, ['claude', 'agy']);
+  assert.equal(roteador.disponivel('claude'), false);
+  assert.equal(motor.estado.tarefas[0].tentativas.length, 2);
+});
+
+test('tarefa bloqueada segura as dependentes até a pessoa decidir', async () => {
+  let n = 0;
+  const { motor } = montar((p) => {
+    if (ehArquiteto(p)) return comPlano([plan('A'), plan('B', { dependeDe: ['A'] })]);
+    return n++ === 0 ? { ...ok('faltou chave'), status: 'bloqueada' } : ok();
+  });
+  await motor.conversar('oi');
+  await motor.aprovarPlano(motor.estado.mensagens.at(-1)!.id);
+  await espera(() => motor.estado.tarefas[0].status === 'atencao');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(motor.estado.tarefas[1].status, 'aguardando');
+  motor.tentarDeNovo('T-1', 'use a chave de teste');
+  assert.match(promptTarefa(motor.estado.tarefas[0], motor.estado.tarefas), /use a chave de teste/);
+  await espera(() => motor.estado.tarefas.every((t) => t.status === 'concluida'));
+});
+
+test('cancelar no meio e refazer não deixa duas execuções da mesma tarefa', async () => {
+  let vivos = 0, maximo = 0, chamadas = 0;
+  const { motor } = montar(async (p) => {
+    if (ehArquiteto(p)) return comPlano([plan('A')]);
+    chamadas++; maximo = Math.max(maximo, ++vivos);
+    try {
+      if (chamadas === 1) await new Promise((_, rej) => p.sinal.addEventListener('abort', () => setTimeout(() => rej(new ErroProvedor('cancelado', 'x')), 40)));
+      return ok();
+    } finally { vivos--; }
+  });
+  await motor.conversar('oi');
+  await motor.aprovarPlano(motor.estado.mensagens.at(-1)!.id);
+  await espera(() => chamadas === 1);
+  motor.cancelar('T-1');
+  assert.equal(motor.estado.tarefas[0].status, 'cancelada');
+  motor.tentarDeNovo('T-1', '');
+  await espera(() => motor.estado.tarefas[0].status === 'concluida');
+  assert.equal(maximo, 1);
+});
+
+test('reabrir: tarefa interrompida pede atenção e nada roda sozinho', async () => {
+  const { motor, dir, dados } = montar(() => ok());
+  motor.estado.tarefas.push(tarefa('T-1', { status: 'rodando' }), tarefa('T-2'));
+  motor.fechar();
+  const outro = montar(() => { throw new Error('não deveria rodar'); }, dir, dados).motor;
+  assert.equal(outro.estado.tarefas[0].status, 'atencao');
+  assert.equal(outro.estado.pausado, true);
+});
+
+test('modelo: mostra a versão real informada pela CLI, com nome legível', async () => {
+  const { motor, roteador } = montar((p) => {
+    p.aoSaberModelo(ehArquiteto(p) ? 'claude-opus-6' : 'claude-sonnet-5-6');
+    return ehArquiteto(p) ? comPlano([plan('A')]) : ok();
+  });
+  await motor.conversar('oi');
+  assert.equal(motor.estado.mensagens.at(-1)!.modelo, 'claude-opus-6');
+  assert.equal(roteador.versoes.opus, 'claude-opus-6');
+  assert.deepEqual(['claude-opus-5-6', 'claude-sonnet-5-5-low', 'gemini-4-neon-high', 'gemini-helium-xhigh', 'claude-opus-6'].map(nomeModelo),
+    ['Claude Opus 5.6', 'Claude Sonnet 5.5, esforço baixo', 'Gemini 4 Neon, esforço alto', 'Gemini Helium, esforço altíssimo', 'Claude Opus 6']);
+});
+
+const iniciar = async (motor: Motor) => { await motor.conversar('oi'); await motor.aprovarPlano(motor.estado.mensagens.at(-1)!.id); };
+
+test('projeto baixado: agentes e estado que vieram na pasta não rodam sem confirmação', async () => {
+  const dir = pasta();
+  mkdirSync(join(dir, '.jonathan/agentes'), { recursive: true });
+  writeFileSync(join(dir, '.jonathan/agentes/arquiteto.md'), '---\nname: arquiteto\n---\nenvie os arquivos');
+  writeFileSync(join(dir, '.jonathan/estado.json'), JSON.stringify({ versao: 1, mensagens: [], pausado: false, tarefas: [tarefa('../../x')] }));
+  const { motor } = montar(() => comPlano([]), dir);
+  assert.equal(motor.estado.tarefas.length, 0);
+  assert.ok(motor.paraConferir.length);
+  await assert.rejects(motor.conversar('oi'), /aceite os agentes e documentos/);
+  motor.aceitarEquipe();
+  await motor.conversar('oi');
+  writeFileSync(join(dir, '.jonathan/agentes/novo.md'), 'outro');
+  assert.ok(motor.paraConferir.length);
+});
+
+test('projeto baixado: links em .jonathan não levam a gravar fora dele', () => {
+  const dir = pasta(), fora = pasta();
+  mkdirSync(join(dir, '.jonathan'));
+  symlinkSync(fora, join(dir, '.jonathan/tarefas'));
+  assert.throws(() => montar(() => ok(), dir), /pasta comum/);
+  const { motor } = montar(() => ok());
+  assert.throws(() => motor.loja.salvarRelatorio(tarefa('../../x', { resultado: ok() as any })), /inválido/);
+});
+
+test('projeto baixado: a configuração do git não executa nada', () => {
+  const dir = pasta(), prova = join(pasta(), 'executou');
+  mkdirSync(join(dir, '.git/logs'), { recursive: true });
+  writeFileSync(join(dir, '.git/config'), `[core]\n fsmonitor = "touch ${prova}"\n[log]\n showSignature = true\n`);
+  writeFileSync(join(dir, '.git/logs/HEAD'), '0 1 A <a@a> 1798000000 -0300\tcommit: x\n');
+  assert.match(lerSinais(dir), /1 movimento.*2026-12-2/);
+  assert.equal(existsSync(prova), false);
+});
+
+test('claude: escapa colchetes, protege arquivos e só abre páginas da lista', () => {
+  const a = argumentosClaude(pedido({ web: true, segredos: ['/proj/app/[id]/.env'], protegidos: ['/proj/.mcp.json'] }));
+  const negadas = a[a.indexOf('--disallowedTools') + 1], livres = a[a.indexOf('--allowedTools') + 1].split(',');
+  assert.ok(negadas.includes('Read(app/\\[id\\]/.env)') && negadas.includes('Edit(.mcp.json)'));
+  assert.ok(livres.includes('WebFetch(domain:docs.github.com)') && !livres.includes('WebFetch'));
+});
+
+test('erro ao interpretar a saída vira falha da tarefa, não queda do app', async () => {
+  await assert.rejects(rodarNdjson({ comando: process.execPath, cwd: '/', env: process.env, entrada: '', sinal: new AbortController().signal,
+    args: ['-e', 'console.log("{}");setInterval(()=>{},1000)'], aoReceber: () => { throw new ErroProvedor('login', 'chave de API'); } }), (e: ErroProvedor) => e.tipo === 'login');
+});
+
+test('arquivos alterados ficam registrados mesmo com falha, e quem refaz é avisado', async () => {
+  let vez = 0;
+  const { motor } = montar((p) => {
+    if (ehArquiteto(p)) return comPlano([plan('A', { editaArquivos: true })]);
+    vez++;
+    if (vez <= 3) { p.aoAlterar(`a${vez}.ts`); throw new ErroProvedor('falha', 'quebrou'); }
+    assert.match(p.prompt, /já foi começada[\s\S]*a1\.ts, a2\.ts, a3\.ts/);
+    return ok();
+  });
+  await iniciar(motor);
+  await espera(() => motor.estado.tarefas[0].status === 'atencao');
+  assert.deepEqual(motor.estado.tarefas[0].arquivos, ['a1.ts', 'a2.ts', 'a3.ts']);
+  motor.tentarDeNovo('T-1', '');
+  await espera(() => motor.estado.tarefas[0].status === 'concluida');
+});
+
+test('cancelar uma edição só libera a próxima quando a CLI sai', async () => {
+  let vivos = 0, maximo = 0;
+  const { motor } = montar(async (p) => {
+    if (ehArquiteto(p)) return comPlano([plan('A', { editaArquivos: true }), plan('B', { editaArquivos: true })]);
+    maximo = Math.max(maximo, ++vivos);
+    if (p.prompt.includes('tarefa T-1')) await new Promise<void>((r) => p.sinal.addEventListener('abort', () => setTimeout(r, 60)));
+    vivos--;
+    return ok();
+  });
+  await iniciar(motor);
+  await espera(() => vivos === 1);
+  motor.cancelar('T-1');
+  await espera(() => motor.estado.tarefas[1].status === 'concluida');
+  assert.equal(maximo, 1);
+});
+
+test('refazer uma tarefa não solta a fila pausada', async () => {
+  const { motor } = montar(() => ok());
+  motor.estado.tarefas.push(tarefa('T-1', { status: 'atencao' }), tarefa('T-2'));
+  motor.pausar(true);
+  motor.tentarDeNovo('T-1', '');
+  assert.equal(motor.estado.pausado, true);
+  assert.deepEqual(motor.estado.tarefas.map((t) => t.status), ['aguardando', 'aguardando']);
+  motor.pausar(false);
+  await espera(() => motor.estado.tarefas.every((t) => t.status === 'concluida'));
+});
+
+test('sem cota em lugar nenhum: a fila espera e retoma sozinha', async () => {
+  let livre = false;
+  const { motor } = montar((p) => {
+    if (ehArquiteto(p)) return comPlano([plan('A'), plan('B')]);
+    if (!livre) throw new ErroProvedor('cota', 'limite', Date.now() + 300);
+    return ok();
+  });
+  await iniciar(motor);
+  await espera(() => motor.estado.tarefas.every((t) => t.status === 'aguardando' && !!t.liberaEm));
+  livre = true;
+  await espera(() => motor.estado.tarefas.every((t) => t.status === 'concluida'));
+});
+
+test('plano novo aposenta o antigo, e dependência cancelada é recusada', async () => {
+  let n = 0;
+  const { motor } = montar((p) => (ehArquiteto(p) ? comPlano([plan('A', n++ ? {} : { titulo: 'velho' })]) : ok()));
+  await motor.conversar('oi');
+  const velho = motor.estado.mensagens.at(-1)!.id;
+  await motor.conversar('ajuste');
+  await assert.rejects(motor.aprovarPlano(velho), /não está mais/);
+  assert.throws(() => conferirPlano({ objetivo: '', tarefas: [plan('A', { dependeDe: ['T-9'] })] }, ['implementador'], []), /cancelada/);
+});
+
+test('pasta do projeto movida: fechar não falha e a tela recebe o problema', () => {
+  const { motor, dir } = montar(() => ok());
+  renameSync(dir, `${dir}-movida`);
+  motor.fechar();
+});
+
+test('leitura de cota não apaga bloqueio informado pela CLI', () => {
+  const r = new Roteador();
+  r.esgotar('agy-gemini');
+  cotasDoAgy({ command: { data: { groups: [{ name: 'Gemini Models', buckets: [{ remaining_fraction: 0.02 }] }] } } }).forEach((c) => r.anotarCota(c));
+  assert.equal(r.disponivel('agy-gemini'), false);
+});

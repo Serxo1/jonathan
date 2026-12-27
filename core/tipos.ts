@@ -1,0 +1,455 @@
+// Vocabulário compartilhado entre o motor (Node), o Electron e a interface.
+
+export type IdProvedor = 'claude' | 'agy';
+export type Familia = 'claude' | 'gemini';
+
+export const TIPOS_TAREFA = ['arquitetura', 'implementacao', 'revisao', 'pesquisa', 'escrita', 'simples'] as const;
+export type TipoTarefa = (typeof TIPOS_TAREFA)[number];
+
+/** Um modelo possível para um tipo de tarefa. A ordem na tabela é a ordem de fallback. */
+export interface OpcaoModelo {
+  provedor: IdProvedor;
+  modelo: string;
+  familia: Familia;
+  /** Modelos do mesmo grupo gastam a mesma cota. */
+  cota: string;
+  esforco?: 'low' | 'medium' | 'high';
+}
+export type TabelaModelos = Record<TipoTarefa, OpcaoModelo[]>;
+
+export interface Diagnostico {
+  fase: 'ideia' | 'mvp' | 'validado' | 'escala' | 'manutencao';
+  resumo: string;
+  evidencias: string[];
+  lacunas: string[];
+}
+
+export interface Decisao {
+  titulo: string;
+  necessidade: string;
+  escolha: string;
+  abordagem: 'padrao_de_mercado' | 'servico_gerenciado' | 'construir';
+  motivo: string;
+  alternativas: { nome: string; quando: string }[];
+  custo: string;
+  quandoRever: string;
+  fontes: string[];
+}
+export interface DecisaoProposta extends Decisao {
+  estado: 'proposta' | 'aceita' | 'recusada';
+  arquivo?: string;
+}
+
+export interface Pergunta { pergunta: string; porque: string; opcoes: string[] }
+
+export interface TarefaPlanejada {
+  id: string;
+  titulo: string;
+  descricao: string;
+  setor: string;
+  agente: string;
+  tipo: TipoTarefa;
+  dependeDe: string[];
+  criterios: string[];
+  editaArquivos: boolean;
+}
+export interface Plano { objetivo: string; tarefas: TarefaPlanejada[] }
+
+// ---------- documento vivo de arquitetura ----------
+
+export const TIPOS_COMPONENTE = ['interface', 'servico', 'dados', 'fila', 'externo', 'infra'] as const;
+export interface Componente {
+  /** Curto, minúsculo, sem espaços. Estável entre versões do documento. */
+  id: string;
+  nome: string;
+  tipo: (typeof TIPOS_COMPONENTE)[number];
+  tecnologia: string;
+  responsabilidade: string;
+  porque: string;
+  /** O que usar no lugar, e quando. */
+  alternativa: string;
+  estado: 'existe' | 'proposto' | 'futuro';
+}
+export interface Ligacao { de: string; para: string; rotulo: string }
+export interface Arquitetura {
+  visao: string;
+  componentes: Componente[];
+  ligacoes: Ligacao[];
+  riscos: { risco: string; mitigacao: string }[];
+  /** Sinais observáveis que pedem uma mudança de desenho. */
+  evolucao: { sinal: string; mudanca: string }[];
+}
+
+export interface RespostaArquiteto {
+  resposta: string;
+  diagnostico: Diagnostico | null;
+  perguntas: Pergunta[];
+  decisoes: Decisao[];
+  plano: Plano | null;
+  /** Documento completo quando algo mudou; senão, null. */
+  arquitetura: Arquitetura | null;
+}
+
+export interface Mensagem {
+  id: string;
+  /** app: o próprio Jonathan, no modo autônomo. */
+  autor: 'usuario' | 'arquiteto' | 'app';
+  texto: string;
+  em: string;
+  diagnostico?: Diagnostico;
+  perguntas?: Pergunta[];
+  decisoes?: DecisaoProposta[];
+  plano?: Plano & { estado: 'proposto' | 'aprovado' | 'substituido' };
+  artefatos?: string[];
+  /** Caminhos dentro do projeto. */
+  anexos?: string[];
+  /** O documento de arquitetura foi atualizado nesta resposta. */
+  arquiteturaMudou?: boolean;
+  modelo?: string;
+  familia?: Familia;
+  provedor?: IdProvedor;
+  erro?: boolean;
+}
+
+export type StatusTarefa = 'aguardando' | 'rodando' | 'atencao' | 'concluida' | 'cancelada';
+
+export interface ResultadoTarefa {
+  status: 'concluida' | 'bloqueada';
+  resumo: string;
+  entregas: string[];
+  pendencias: string[];
+}
+// ---------- ciclo de uma tarefa que altera código ----------
+
+/** Um comando que a pessoa autorizou o app a rodar, isolado, na pasta da tarefa. */
+export interface Verificacao {
+  id: string;
+  nome: string;
+  comando: string;
+  /** Precisa de internet (ex.: instalar dependências). O padrão é sem rede. */
+  rede: boolean;
+  /** Roda uma vez ao preparar a pasta, antes de o agente começar. */
+  preparo: boolean;
+  limiteMin: number;
+}
+export interface ResultadoVerificacao { id: string; nome: string; ok: boolean; codigo: number | null; duracaoMs: number; saida: string; motivo?: 'tempo' | 'cancelado' | 'falha' }
+
+export interface Problema { gravidade: 'alta' | 'media' | 'baixa'; arquivo: string; linha: number | null; descricao: string; correcao: string }
+export interface Parecer { aprovado: boolean; resumo: string; problemas: Problema[]; modelo?: string; familia?: Familia; provedor?: IdProvedor }
+
+export type Etapa = 'preparar' | 'implementar' | 'verificar' | 'testar' | 'revisar' | 'integrar' | 'pessoa' | 'fim';
+export interface Ciclo {
+  etapa: Etapa;
+  rodada: number;
+  verificacoes: ResultadoVerificacao[];
+  /** Testes na tela desta rodada. */
+  roteiros?: ResultadoRoteiro[];
+  parecer?: Parecer;
+  historico: { etapa: Etapa; rodada: number; desfecho: string; em: string }[];
+}
+
+/** Trabalho de um plano: tudo é juntado em uma branch própria até a pessoa entregar. */
+export interface PlanoEmCurso {
+  id: string;
+  objetivo: string;
+  estado: 'andamento' | 'pronto' | 'entregue' | 'descartado';
+  /** Branch em que a pessoa estava e para onde o plano volta. */
+  base: string;
+  branch: string;
+  pr?: string;
+  /** Verificações do conjunto, depois que todas as tarefas terminaram. */
+  verificacoes?: ResultadoVerificacao[];
+  verificando?: boolean;
+  entregando?: boolean;
+  /** Quantas tarefas de correção o app já abriu sozinho. */
+  correcoes?: number;
+  problema?: string;
+  /** Verificações que já falhavam antes do plano; não dá para cobrá-las dos agentes. */
+  ignoradas?: { id: string; nome: string }[];
+  /** Ao menos uma verificação de verdade passou no conjunto. */
+  provado?: boolean;
+}
+export interface EstadoGit { usa: boolean; temCommits: boolean; branch?: string; limpo?: boolean; github?: string }
+export interface ArquivoAlterado { caminho: string; mais: number; menos: number }
+export interface Diferenca { arquivos: ArquivoAlterado[]; texto: string; cortado: boolean }
+
+export interface ConfigProjeto {
+  /** Uma worktree por tarefa. Sem isto, as tarefas de código rodam uma por vez na própria pasta. */
+  usarGit: boolean;
+  verificacoes: Verificacao[];
+  revisarCodigo: boolean;
+  maxRodadas: number;
+  /** Propor uma trava quando o revisor pega um erro que nenhuma verificação pegou. */
+  sugerirTravas: boolean;
+  /** Pedir ao GitHub que não rode os workflows no envio do plano. */
+  economizarActions: boolean;
+  /** Abrir o projeto no navegador isolado e testar as tarefas que mexem em tela. */
+  testarNaTela: boolean;
+  /** Comando que sobe o projeto para o teste. Vazio: o app descobre ou serve os arquivos ele mesmo. */
+  comandoServidor: string;
+  autonomia: Autonomia;
+  aoTerminar: 'juntar' | 'pr' | 'esperar';
+}
+/** acompanhar: a pessoa aprova cada passo. autonomo: outra IA ou uma prova confere no lugar dela. */
+export type Autonomia = 'acompanhar' | 'autonomo';
+
+// ---------- brainstorm, equipe e catálogo ----------
+
+export interface ResumoProjeto {
+  nome: string; problema: string; publico: string; proposta: string;
+  escopoMvp: string[]; foraDoEscopo: string[]; hipoteses: string[]; criteriosDeSucesso: string[]; restricoes: string[];
+}
+export interface Ideia { titulo: string; descricao: string; risco: string }
+export interface RespostaBrainstorm { resposta: string; perguntas: Pergunta[]; ideias: Ideia[]; resumo: ResumoProjeto | null }
+export interface MensagemBrainstorm {
+  id: string; autor: 'usuario' | 'facilitador'; texto: string; em: string;
+  perguntas?: Pergunta[]; ideias?: Ideia[]; resumo?: ResumoProjeto;
+  modelo?: string; familia?: Familia; provedor?: IdProvedor; erro?: boolean;
+}
+
+export interface AgenteProposto { nome: string; descricao: string; instrucoes: string; motivo: string }
+export interface SkillEncontrada { id: string; nome: string; origem: string; instalacoes: number; url: string; motivo: string; descricao?: string; /** Publicada pela empresa dona da tecnologia. */ oficial?: boolean }
+export interface McpEncontrado { nome: string; descricao: string; versao: string; tipo: 'remoto' | 'local'; endereco: string; site?: string; motivo: string }
+export interface PropostaEquipe { em: string; agentes: AgenteProposto[]; skills: SkillEncontrada[]; mcps: McpEncontrado[] }
+export interface SkillInstalada { nome: string; descricao: string; origem: string; caminho: string }
+
+// ---------- setup de modelos ----------
+
+export interface ModeloDisponivel extends OpcaoModelo { nome: string }
+export interface AvaliacaoModelo {
+  provedor: IdProvedor;
+  modelo: string;
+  /** 0 a 10 por tipo de tarefa. */
+  notas: Record<TipoTarefa, number>;
+  /** 1 (quase não gasta cota) a 5 (gasta muito). */
+  custo: number;
+  resumo: string;
+  fontes: string[];
+  teste?: { acertos: number; total: number; segundos: number };
+}
+export interface EstadoSetup {
+  fase: 'parado' | 'descobrindo' | 'pesquisando' | 'testando' | 'pronto' | 'erro';
+  detalhe: string;
+  modelos: ModeloDisponivel[];
+  avaliacoes: AvaliacaoModelo[];
+  proposta?: TabelaModelos;
+  em?: string;
+}
+
+export interface Tentativa { modelo: string; inicio: string; fim: string; desfecho: string }
+
+export interface Tarefa extends TarefaPlanejada {
+  status: StatusTarefa;
+  resultado?: ResultadoTarefa;
+  motivo?: string;
+  orientacoes: string[];
+  modelo?: string;
+  familia?: Familia;
+  provedor?: IdProvedor;
+  arquivos: string[];
+  tentativas: Tentativa[];
+  /** Já rodou alguma vez: os arquivos podem ter mudanças pela metade. */
+  iniciada?: boolean;
+  /** Como terminou a execução anterior, para quem for continuar. */
+  resumoAnterior?: string;
+  plano?: string;
+  /** Pasta isolada (worktree) e branch desta tarefa. */
+  pasta?: string;
+  branch?: string;
+  ciclo?: Ciclo;
+  /** O que a pessoa respondeu quando o ciclo parou, até ele ser retomado. */
+  resposta?: { acao: 'tentar'; orientacao: string } | { acao: 'aceitar' };
+  /** Versão em que o revisor achou um erro, para provar uma trava depois da correção. */
+  erroVisto?: { commit: string; texto: string; corrigido?: string };
+  /** O que os agentes desta tarefa aprenderam, até ela terminar. */
+  aprendizados?: Pick<Memoria, 'texto' | 'porque' | 'tipo' | 'temas'>[];
+  temDiferenca?: boolean;
+  artefatos?: string[];
+  resgates?: number;
+  /** O arquiteto está procurando uma saída. */
+  resgatando?: boolean;
+  /** Usar os modelos mais fortes: os de costume já falharam. */
+  reforco?: boolean;
+  /** Roteiros de teste na tela criados nesta tarefa, guardados quando ela é integrada. */
+  roteiros?: Roteiro[];
+  /** Falharam na última rodada: voltam a rodar até passarem, mesmo que o testador os esqueça. */
+  reprovados?: Roteiro[];
+  /** Guardados que esta tarefa tornou sem sentido. */
+  obsoletos?: { id: string; motivo: string }[];
+  /** Cancelada só porque dependia desta. */
+  canceladaCom?: string;
+  /** Pronta para agir, mas esperando vaga no computador. */
+  naFila?: boolean;
+  /** Modelo que está lendo o trabalho agora, na etapa de revisão. */
+  revisor?: { modelo: string; familia: Familia; provedor: IdProvedor };
+  /** Esperando a cota voltar. */
+  liberaEm?: number;
+  esperas?: number;
+}
+
+/** Um pedido da pessoa sendo levado até o fim no modo autônomo. */
+export interface Missao {
+  pedido: string;
+  planos: number;
+  /** O plano atual já voltou uma vez com ajustes da crítica. */
+  criticado: boolean;
+  situacao: 'planejando' | 'executando' | 'terminada' | 'parada';
+}
+
+export interface Estado {
+  versao: 1;
+  mensagens: Mensagem[];
+  tarefas: Tarefa[];
+  diagnostico?: Diagnostico;
+  pausado: boolean;
+  /** A pessoa já escolheu como quer trabalhar neste projeto. */
+  modoEscolhido?: boolean;
+  roteiros?: Record<string, RoteiroGuardado>;
+  missao?: Missao;
+  /** Assinatura da equipe que a pessoa aceitou usar. */
+  equipeAceita?: string;
+  arquitetura?: Arquitetura;
+  planos?: PlanoEmCurso[];
+  config?: ConfigProjeto;
+  brainstorm?: MensagemBrainstorm[];
+  resumo?: ResumoProjeto;
+  propostaEquipe?: PropostaEquipe;
+  /** Assinaturas do que a pessoa aceitou, por arquivo. */
+  memoriasAceitas?: Record<string, string>;
+  travasAceitas?: Record<string, string>;
+  /** Decisões, resumo, arquitetura e skills. */
+  documentosAceitos?: Record<string, string>;
+}
+
+export interface Agente {
+  nome: string;
+  descricao: string;
+  instrucoes: string;
+  arquivo: string;
+}
+
+/** `de`: quem fez. `n`: contador que só cresce, para a tela perceber cada ação nova. */
+export interface Atividade { ferramenta: string; alvo?: string; erro?: string; de?: string; n?: number }
+
+export interface EstadoProvedor { id: IdProvedor; nome: string; caminho: string | null; versao?: string; problema?: string }
+export interface EstadoCota { grupo: string; esgotadaAte?: number; restante?: number }
+
+// ---------- navegador e artefatos ----------
+
+/** Um passo do roteiro que a IA escreve e o app executa no navegador isolado. `alvo` é o texto visível, o rótulo ou um seletor CSS. */
+export type Passo =
+  | { acao: 'abrir'; caminho: string }
+  | { acao: 'clicar'; alvo: string }
+  | { acao: 'escrever'; alvo: string; texto: string }
+  | { acao: 'escolher'; alvo: string; texto: string }
+  | { acao: 'tecla'; texto: string }
+  | { acao: 'esperar'; alvo: string }
+  | { acao: 'conferir'; alvo: string; espera: 'visivel' | 'ausente' }
+  | { acao: 'conferirTexto'; alvo: string; texto: string }
+  | { acao: 'recarregar' }
+  | { acao: 'tamanho'; largura: number; altura: number }
+  | { acao: 'foto'; nome: string };
+export interface Roteiro { id: string; titulo: string; passos: Passo[] }
+/** O que o app sabe de um roteiro guardado. Fica fora do projeto: um arquivo que não bate com isto não roda. */
+export interface RoteiroGuardado {
+  assinatura: string;
+  titulo: string;
+  /** Só roda onde este commit já entrou: antes dele a tela testada não existe. */
+  desde?: string;
+  /** A partir deste commit a tela mudou de propósito e o roteiro não vale mais. */
+  ate?: string;
+}
+export interface ResultadoPasso { passo: Passo; ok: boolean; detalhe: string; duracaoMs: number }
+export interface ResultadoRoteiro {
+  id: string;
+  titulo: string;
+  ok: boolean;
+  passos: ResultadoPasso[];
+  /** Erros que a página registrou no console ou pedidos que falharam. */
+  erros: string[];
+  /** Ids de artefatos do tipo imagem. */
+  fotos: string[];
+  /** Texto do que estava na tela no fim, para a IA continuar dali. */
+  tela: string;
+}
+
+export const TIPOS_ARTEFATO = ['pagina', 'documento', 'imagem', 'diagrama'] as const;
+/** Algo feito para ser visto: página HTML, documento em Markdown, imagem (png ou svg) ou diagrama Mermaid. */
+export interface Artefato {
+  id: string;
+  titulo: string;
+  tipo: (typeof TIPOS_ARTEFATO)[number];
+  arquivo: string;
+  autor: string;
+  tarefa?: string;
+  em: string;
+}
+export type ArtefatoNovo = Pick<Artefato, 'titulo' | 'tipo'> & { conteudo: string };
+
+// ---------- memória e travas ----------
+
+export const TIPOS_MEMORIA = ['fato', 'armadilha', 'preferencia'] as const;
+/** O que um agente aprendeu e vale para os próximos, seja qual for a IA. */
+export interface Memoria {
+  id: string;
+  texto: string;
+  porque: string;
+  tipo: (typeof TIPOS_MEMORIA)[number];
+  temas: string[];
+  origem: string;
+  em: string;
+  /** Só as aceitas entram nos pedidos. As que vieram com a pasta ou mudaram por fora esperam a pessoa. */
+  aceita: boolean;
+  /** pessoal: vale em todos os projetos deste computador. */
+  alcance: 'projeto' | 'pessoal';
+}
+/** Regra que acusa, no código, um erro que já aconteceu. Fica em .jonathan/travas/<id>.yml (formato ast-grep). */
+export interface Trava {
+  id: string;
+  mensagem: string;
+  linguagem: string;
+  regra: string;
+  aceita: boolean;
+}
+export interface ProvaTrava { ok: boolean; motivo: string; antes: number; depois: number }
+
+export type Ritmo = 'leve' | 'equilibrado' | 'maximo';
+/** Como o computador está e quanto trabalho o app deixa abrir agora. */
+export interface EstadoMaquina {
+  ritmo: Ritmo;
+  /** 0 a 1. */
+  cpu: number;
+  memoriaLivre: number;
+  agentes: number;
+  verificacoes: number;
+  esperando: number;
+  /** Por que nada novo está abrindo, em linguagem simples. */
+  freio?: string;
+}
+
+export interface Workspace { id: string; nome: string; pasta: string }
+
+/** O que a interface recebe a cada mudança. */
+export interface Retrato {
+  workspace: Workspace;
+  estado: Estado;
+  agentes: Agente[];
+  /** Instruções que vieram com a pasta ou mudaram desde a última confirmação. Vazio quando está tudo aceito. */
+  paraConferir: string[];
+  problema?: string;
+  arquitetoPensando: boolean;
+  brainstormPensando: boolean;
+  equipePensando: boolean;
+  /** O que o modo autônomo está fazendo entre um passo e outro. */
+  fazendo?: string;
+  /** Testes na tela que o app repete sozinho. */
+  roteiros: { id: string; titulo: string }[];
+  git: EstadoGit;
+  config: ConfigProjeto;
+  skills: SkillInstalada[];
+  memorias: Memoria[];
+  travas: Trava[];
+  artefatos: Artefato[];
+  maquina?: EstadoMaquina;
+  atividades: Record<string, Atividade[]>;
+}

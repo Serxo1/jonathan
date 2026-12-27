@@ -1,0 +1,118 @@
+<p align="center"><img src="marca/logo.png" width="300" alt="Um martelo com um crachá escrito: Hello, my name is Jonathan. Em volta, os cursores do arquiteto, de quem programa, do revisor e do testador."></p>
+
+# Jonathan
+
+App de desktop para macOS que coordena uma equipe de agentes de IA usando as assinaturas que você já tem. Ele chama as CLIs oficiais (`claude` e `agy`) com o seu login; não usa chave de API nem lê credenciais.
+
+> Projeto novo e em mudança rápida. Os agentes erram: leia o que eles entregam antes de usar.
+
+![Tela do Jonathan: a conversa com o arquiteto, o menu do projeto e o campo de pedido](marca/tela.png)
+
+## Usar
+
+Precisa de macOS, Node 24, Git e pelo menos uma das CLIs instalada e com login feito: [Claude Code](https://code.claude.com) ou [Antigravity](https://antigravity.google). Para abrir PRs, também do [GitHub CLI](https://cli.github.com).
+
+```bash
+npm install
+```
+
+```bash
+npm run build && npm start
+```
+
+## Sozinho ou com você
+
+Em cada projeto você escolhe, e pode trocar quando quiser ao lado do campo de texto:
+
+- **Sozinho**: você faz um pedido e o app planeja, monta a equipe, constrói, testa, revisa e junta na sua branch. Outra IA confere o plano no seu lugar. Se uma tarefa trava, o arquiteto investiga e tenta de novo. Ele faz até 5 planos por pedido e para antes de acabar com a sua cota.
+- **Eu aprovo**: ele espera seu ok em cada decisão, plano e entrega.
+
+Mesmo sozinho, ele chama você quando algo custa dinheiro, publica ou expõe dados; quando não há prova de que o trabalho funciona; quando um teste já falhava antes; e quando um PR mudaria a automação do repositório. Só abre PR sem perguntar se você ligar essa opção.
+
+## Como funciona
+
+1. **Brainstorm**: um facilitador questiona a ideia e a transforma em um resumo de projeto.
+2. **Equipe**: o app propõe agentes sob medida e procura skills e MCPs em catálogos públicos. No modo "Eu aprovo", nada é instalado sem você ler. Sozinho, ele só instala skills publicadas pela empresa dona da tecnologia e que passam em uma checagem de segurança.
+3. **Arquiteto**: classifica a fase do projeto, recomenda decisões com alternativas e fontes, mantém o desenho do sistema e propõe um plano.
+4. **Quadro**: cada tarefa de código roda em uma cópia isolada (worktree), várias ao mesmo tempo, neste ciclo:
+
+   ```mermaid
+   flowchart LR
+     I[Implementar] --> V[Verificar] --> T[Testar na tela] --> R[Revisar com outra IA] --> J[Juntar ao plano]
+     V -- falhou --> I
+     T -- falhou --> I
+     R -- reprovou --> I
+     J -- conflito --> I
+     I -. não passou depois de algumas rodadas .-> P[O arquiteto ou você decide]
+   ```
+
+5. **Entrega**: o plano inteiro é verificado junto. Só então ele é juntado na sua branch ou vira um PR.
+
+Se a cota de um modelo acaba ou ele falha, a tarefa passa para o próximo da tabela. A tabela pode ser montada pelo próprio app, que pesquisa e testa os modelos que você tem.
+
+## Testes na tela e artefatos
+
+Quando uma tarefa muda algo visível, um agente escreve roteiros de uso (clicar, preencher, conferir, mudar para tela de celular). O app executa cada um em um navegador isolado, sem internet, e guarda as fotos. O que falha volta para o agente. O que passa vira teste permanente e roda de novo nos próximos planos, sem gastar cota.
+
+Os agentes também criam páginas, documentos e diagramas. Tudo fica em **Artefatos**.
+
+## Verificações no seu computador
+
+Em "Código e verificações" você escolhe os comandos (testes, tipos, build) que rodam em toda tarefa. Sozinho, o app usa os que o projeto já tem. Eles rodam isolados pelo sandbox do macOS, sem internet, salvo se você permitir. Assim, as tentativas dos agentes não gastam minutos do GitHub Actions, e cada plano vira um PR só. O resultado vai no PR e no status `jonathan/verificacoes` do commit.
+
+## Memória e travas
+
+- **Memória**: o que um agente aprende fica em Markdown e vale para qualquer IA.
+- **Travas**: quando o revisor acha um erro e ele é corrigido, o app tenta criar uma regra ([ast-grep](https://ast-grep.github.io)) para ele não voltar. A regra só vale se acusar a versão com erro e aprovar a corrigida.
+
+## Uso do computador
+
+O app mede processador, memória, temperatura e bateria, e só abre mais trabalho se houver folga. Você escolhe o ritmo: leve, equilibrado ou máximo.
+
+## Onde ficam as coisas
+
+| Lugar | O que é |
+|---|---|
+| `.jonathan/agentes/*.md` | A equipe do projeto. Edite, apague ou crie agentes. |
+| `.jonathan/projeto.md` e `arquitetura.md` | Resumo da ideia e desenho do sistema |
+| `.jonathan/decisoes/`, `tarefas/` | Decisões aceitas e relatório de cada tarefa |
+| `.jonathan/roteiros/` | Testes na tela que passaram |
+| `.jonathan/artefatos/`, `anexos/`, `conversas/` | Peças, arquivos que você anexou e conversas antigas. Ficam fora do Git. |
+| `.jonathan/memoria/`, `travas/`, `skills/` | O que os agentes aprenderam, regras e skills |
+| `~/Library/Application Support/jonathan/` | Conversas, quadro, worktrees, tabela de modelos e memória pessoal |
+
+## Segurança
+
+- Agentes, decisões, skills e travas que vieram com uma pasta, ou que mudaram por fora, só valem depois que você aceita. Enquanto houver algo para conferir, nada roda.
+- O que um agente quer lembrar espera o seu aceite ou, no modo sozinho, o julgamento de outra IA. O que vale para todos os seus projetos sempre espera você.
+- Um teste na tela só roda se foi o próprio app que o guardou.
+- No modo sozinho, a instalação de dependências não executa scripts dos pacotes com internet, e nada com internet lê a sua pasta pessoal além do projeto e das ferramentas.
+- As páginas criadas pelos agentes abrem isoladas, sem internet e sem acesso ao app.
+- Agentes não executam comandos, não leem arquivos de senha conhecidos (`.env`, chaves privadas e parecidos) e não alteram `.git/`, `.jonathan/` nem a configuração de outras ferramentas.
+- Quem altera arquivos não navega na web, mas recebe o resumo das pesquisas: leia-o quando o assunto for delicado.
+- O código entregue foi escrito por IA. O sandbox protege as verificações e os testes dentro do app; quando você roda o projeto, ele roda com as suas permissões.
+
+Achou uma falha? Veja [SECURITY.md](SECURITY.md).
+
+### Limites conhecidos
+
+- Mesmo sem internet, o código testado alcança outros serviços abertos no seu computador (`localhost`), como um banco de dados de desenvolvimento.
+- Um pacote que só funciona depois de baixar arquivos na instalação pode falhar no modo sozinho.
+- Se o PR for juntado com squash, os testes na tela criados nele deixam de rodar.
+- Um arquivo de automação que já existe no repositório roda no GitHub o código que os agentes escreveram, com os segredos dele.
+
+## Código
+
+| Pasta | Papel |
+|---|---|
+| `core/motor.ts` | Conversas, quadro e memória de um projeto |
+| `core/oficina.ts` e `ciclo.ts` | Tarefas de código e o ciclo delas, com [LangGraph](https://github.com/langchain-ai/langgraphjs) |
+| `core/autonomia.ts` | O que outra IA decide quando ninguém está olhando |
+| `core/roteiro.ts`, `servidor.ts`, `artefatos.ts` | Testes na tela, projeto no ar e peças |
+| `core/git.ts`, `verificacoes.ts`, `travas.ts`, `recursos.ts` | Worktrees, comandos isolados, regras e controle do computador |
+| `core/provedores/` | Um arquivo por CLI |
+| `electron/`, `src/` | Janela e interface em React com [Astryx](https://www.npmjs.com/package/@astryxdesign/core) |
+
+Quer ajudar? Veja [CONTRIBUTING.md](CONTRIBUTING.md). Licença [MIT](LICENSE).
+
+As logos de Claude, Gemini e Antigravity vêm de [lobe-icons](https://github.com/lobehub/lobe-icons) (MIT) e pertencem às respectivas marcas. Este projeto não tem ligação com a Anthropic nem com o Google.
