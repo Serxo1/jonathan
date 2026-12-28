@@ -1,4 +1,4 @@
-import type { AoVivo, Autonomia, ConfigProjeto, Diferenca, EstadoCota, EstadoProvedor, EstadoSetup, ListaMaquinas, Memoria, Retrato, Ritmo, TabelaModelos, Verificacao, Workspace } from './tipos.ts';
+import type { AoVivo, Autonomia, ConfigProjeto, Diferenca, EstadoCofre, EstadoCota, EstadoProvedor, EstadoSetup, ListaMaquinas, Memoria, NovoSegredo, Retrato, Ritmo, TabelaModelos, Verificacao, Workspace } from './tipos.ts';
 
 /** O que a interface pode pedir ao processo principal. Nada além disto atravessa a ponte. */
 export interface Api {
@@ -8,9 +8,9 @@ export interface Api {
   abrir(id: string): Promise<Retrato>;
   // arquiteto
   /** O app decide quem responde; `para` força (ex.: pular direto para o plano). */
-  conversar(id: string, texto: string, anexos?: string[], para?: 'arquiteto' | 'facilitador'): Promise<void>;
+  conversar(id: string, texto: string, anexos?: string[], para?: 'arquiteto' | 'facilitador', /** A pessoa viu o aviso e disse que não é uma chave. */ assim?: boolean): Promise<void>;
   /** Copia um arquivo para dentro do projeto e devolve o caminho que os agentes leem. */
-  anexar(id: string, nome: string, dados: Uint8Array): Promise<string>;
+  anexar(id: string, nome: string, dados: Uint8Array, assim?: boolean): Promise<string>;
   /** Guarda a conversa em um arquivo e começa outra. */
   novaConversa(id: string): Promise<void>;
   pararConversa(id: string): Promise<void>;
@@ -27,7 +27,7 @@ export interface Api {
   removerSkill(id: string, nome: string): Promise<void>;
   // quadro
   pausar(id: string, pausado: boolean): Promise<void>;
-  tentarDeNovo(id: string, tarefa: string, orientacao: string): Promise<void>;
+  tentarDeNovo(id: string, tarefa: string, orientacao: string, assim?: boolean): Promise<void>;
   aceitarAssim(id: string, tarefa: string): Promise<void>;
   cancelar(id: string, tarefa: string): Promise<void>;
   // código
@@ -42,6 +42,15 @@ export interface Api {
   lerArtefato(id: string, artefato: string): Promise<string>;
   mostrarArtefato(id: string, artefato: string): Promise<void>;
   removerArtefato(id: string, artefato: string): Promise<void>;
+  // cofre
+  /** Nomes, sites e usos. Nenhum método devolve um valor. */
+  cofre(): Promise<EstadoCofre>;
+  guardarSegredo(dados: NovoSegredo, segredo?: string): Promise<void>;
+  removerSegredo(segredo: string): Promise<void>;
+  /** Seguir sem a chave que um agente pediu. */
+  recusarPedido(id: string, pedido: string): Promise<void>;
+  /** Volta a deixar os agentes pedirem o que foi dispensado. */
+  reabrirPedido(id: string, pedido: string): Promise<void>;
   // memória e travas
   aceitarMemoria(id: string, alcance: Memoria['alcance'], memoria: string): Promise<void>;
   removerMemoria(id: string, alcance: Memoria['alcance'], memoria: string): Promise<void>;
@@ -62,6 +71,8 @@ export interface Api {
   sistema(): Promise<{ editores: string[]; provedores: EstadoProvedor[]; cotas: EstadoCota[]; tabela: TabelaModelos; versoes: Record<string, string>; setup: EstadoSetup }>;
   avaliarModelos(comTeste: boolean): Promise<void>;
   pararAvaliacao(): Promise<void>;
+  /** A tela que um modelo fez na prova de visual (provedor/modelo), como data:. */
+  provaVisual(modelo: string, qual: 'computador' | 'celular'): Promise<string | null>;
   aplicarProposta(): Promise<void>;
   mostrarModelos(): Promise<void>;
 }
@@ -71,7 +82,8 @@ export const METODOS = [
   'aceitarResumo', 'proporEquipe', 'criarAgente', 'lerSkill', 'instalarSkill', 'removerSkill',
   'pausar', 'tentarDeNovo', 'aceitarAssim', 'cancelar', 'iniciarGit', 'configurar', 'sugerirVerificacoes', 'verDiferenca', 'entregarPlano', 'descartarPlano',
   'lerArtefato', 'mostrarArtefato', 'removerArtefato', 'aceitarMemoria', 'removerMemoria', 'aceitarTrava', 'removerTrava', 'removerRoteiro', 'definirRitmo',
-  'escolherModo', 'aceitarEquipe', 'mostrarAgente', 'mostrarArquivo', 'sistema', 'maquinas', 'avaliarModelos', 'pararAvaliacao', 'aplicarProposta', 'mostrarModelos',
+  'escolherModo', 'aceitarEquipe', 'mostrarAgente', 'mostrarArquivo', 'sistema', 'maquinas', 'avaliarModelos', 'pararAvaliacao', 'provaVisual', 'aplicarProposta', 'mostrarModelos',
+  'cofre', 'guardarSegredo', 'removerSegredo', 'recusarPedido', 'reabrirPedido',
 ] as const satisfies readonly Metodo[];
 
-export type Ponte = Api & { aoMudar(fn: (r: Retrato) => void): () => void; aoVivo(fn: (v: AoVivo) => void): () => void; aoMudarSetup(fn: (s: EstadoSetup) => void): () => void };
+export type Ponte = Api & { aoMudar(fn: (r: Retrato) => void): () => void; aoVivo(fn: (v: AoVivo) => void): () => void; aoMudarCofre(fn: (c: EstadoCofre) => void): () => void; aoMudarSetup(fn: (s: EstadoSetup) => void): () => void };

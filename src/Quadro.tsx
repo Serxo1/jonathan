@@ -29,6 +29,8 @@ import { Avatar, type Humor } from './Avatar.tsx';
 import { Cursores, equipeDa, presentes, responsavel } from './Cursores.tsx';
 import { TesteNaTela } from './TesteNaTela.tsx';
 import { Vivo } from './Vivo.tsx';
+import { acharChave } from '../core/chaves.ts';
+import { AvisoChave } from './AvisoChave.tsx';
 import { api, chamadas, entregas, horario, nomeModelo, STATUS, TIPOS, useRascunho } from './util.ts';
 
 const COLUNAS: { nome: string; status: StatusTarefa[]; vazio: string }[] = [
@@ -314,6 +316,9 @@ function DoCiclo({ t, ciclo, projeto, fotos }: { t: Tarefa; ciclo: Ciclo; projet
             <Text type="label">{aprovado ? 'Revisão: aprovado' : 'Revisão: não aprovado'}</Text>
             {parecer.modelo ? <NomeModelo id={parecer.modelo} familia={parecer.familia} provedor={parecer.provedor} /> : null}
           </HStack>
+          {parecer.visual !== undefined ? (
+            <HStack gap={2} vAlign="center"><StatusDot variant={parecer.visual >= 7 ? 'success' : 'warning'} label="" /><Text weight="medium">{`Visual: nota ${parecer.visual.toLocaleString('pt-BR')}`}</Text>{parecer.visualFraco ? <Text type="supporting" color="secondary">Abaixo do mínimo, mas já tinha voltado o bastante. Peça um ajuste se quiser.</Text> : null}</HStack>
+          ) : parecer.semVisual ? <Text type="supporting" color="secondary">{`Ninguém avaliou o visual desta vez: ${parecer.semVisual}.`}</Text> : null}
           <Text>{parecer.resumo}</Text>
           {problemas.map((p, i) => (
             <VStack key={i} gap={1}>
@@ -344,7 +349,9 @@ function Detalhe({ t, retrato, pedir, verMudancas, fechar }: { t: Tarefa; retrat
   const id = retrato.workspace.id;
   const [orientacao, setOrientacao] = useRascunho(`${id}/${t.id}`);
   const atividade = retrato.atividades[t.id] ?? [];
-  const parada = t.status === 'atencao' || t.status === 'cancelada';
+  const [segurada, setSegurada] = useState(false);
+  const refazer = (assim = false) => { setSegurada(false); void pedir(api.tentarDeNovo(id, t.id, orientacao, assim)).then((ok) => { if (ok) setOrientacao(''); }); };
+  const parada = (t.status === 'atencao' && !t.esperaCofre) || t.status === 'cancelada';
   const plano = retrato.estado.planos?.find((p) => p.id === t.plano);
   const noCiclo = t.status === 'atencao' && t.ciclo?.etapa === 'pessoa';
   const [cancelando, setCancelando] = useState(false);
@@ -358,6 +365,7 @@ function Detalhe({ t, retrato, pedir, verMudancas, fechar }: { t: Tarefa; retrat
       </HStack>
       <Heading level={3} accessibilityLevel={2}>{t.titulo}</Heading>
       {t.motivo ? <Banner status={t.status === 'atencao' ? 'warning' : 'info'} title={noCiclo ? 'Precisa da sua decisão' : t.motivo} description={noCiclo ? t.motivo : undefined} /> : null}
+      {t.esperaCofre ? <Text color="secondary">Volta a andar sozinha quando você guardar a chave. O pedido está na conversa, acima do campo de texto; lá também dá para seguir sem ela.</Text> : null}
       {t.resultado ? <Markdown density="compact" headingLevelStart={3}>{t.resultado.resumo}</Markdown> : null}
       {t.resultado?.pendencias.length ? <Lista titulo="Falta você fazer" itens={t.resultado.pendencias} /> : null}
       {t.resultado?.entregas.length ? <Lista titulo="Entregas" itens={t.resultado.entregas} /> : null}
@@ -366,8 +374,9 @@ function Detalhe({ t, retrato, pedir, verMudancas, fechar }: { t: Tarefa; retrat
       {parada ? (
         <VStack gap={2}>
           <TextArea label="Orientação para o agente" isOptional value={orientacao} onChange={setOrientacao} placeholder="O que ele deve fazer diferente?" />
+          {segurada ? <AvisoChave texto={orientacao} enviar={() => refazer(true)} trocar={setOrientacao} /> : null}
           <HStack gap={2}>
-            <Button label="Tentar de novo" variant="primary" onClick={() => void pedir(api.tentarDeNovo(id, t.id, orientacao)).then((ok) => { if (ok) setOrientacao(''); })} />
+            <Button label="Tentar de novo" variant="primary" onClick={() => { if (acharChave(orientacao)) setSegurada(true); else refazer(); }} />
             {t.status === 'atencao' && (t.resultado || noCiclo) ? <Button label="Aceitar assim" onClick={() => void pedir(api.aceitarAssim(id, t.id))} /> : null}
           </HStack>
           {noCiclo ? <Text type="supporting" color="secondary">"Aceitar assim" junta o trabalho ao plano como está, mesmo com o que ficou pendente.</Text> : null}

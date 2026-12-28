@@ -10,13 +10,16 @@ import { ESQUEMA_BRAINSTORM, ESQUEMA_EQUIPE, ESQUEMA_ESCOLHA, ESQUEMA_TRIAGEM, a
 import { avaliarTexto, baixarSkill, buscarMcps, buscarSkills, instalarSkill, limparTermo, listarOficiais, listarSkills, removerSkill, type Busca } from './catalogo.ts';
 import { SemModelo, type Executor } from './executor.ts';
 import { gravar, Loja } from './loja.ts';
+import { blocoVisual } from './especialistas.ts';
+import { blocoDoCofre, conferirPedidos, EsperaCofre, ESQUEMA_PEDIDOS, type Cofre } from './cofre.ts';
+import type { Ponte } from './ponte.ts';
 import { blocoDeMemoria, palavras, conferirAprendizados, ESQUEMA_APRENDIZADOS, Memorias, type Aprendizado } from './memoria.ts';
 import { CONFIG_PADRAO, Oficina, type Casa } from './oficina.ts';
 import { lerSinais } from './projeto.ts';
 import type { Pagina } from './roteiro.ts';
 import type { Recursos } from './recursos.ts';
 import { Travas } from './travas.ts';
-import type { Agente, Atividade, Autonomia, ConfigProjeto, Diferenca, Estado, Familia, Memoria, Mensagem, PlanoEmCurso, ResultadoTarefa, Retrato, SkillEncontrada, SkillInstalada, Tarefa, Verificacao, Workspace } from './tipos.ts';
+import type { Plano, PedidoCofre, PedidoSegredo, Agente, Atividade, Autonomia, ConfigProjeto, Diferenca, Estado, Familia, Memoria, Mensagem, PlanoEmCurso, ResultadoTarefa, Retrato, SkillEncontrada, SkillInstalada, Tarefa, Verificacao, Workspace } from './tipos.ts';
 import { sugerirVerificacoes, validarVerificacoes } from './verificacoes.ts';
 
 /** Quantas vezes uma tarefa espera a cota sozinha antes de pedir ajuda. */
@@ -27,7 +30,7 @@ const FACILITADOR = 'facilitador';
 const DE_CONVERSA = new Set([ARQUITETO, FACILITADOR]);
 
 const ESQUEMA_TAREFA = {
-  type: 'object', additionalProperties: false, required: ['status', 'resumo', 'entregas', 'pendencias', 'aprendizados', 'artefatos'],
+  type: 'object', additionalProperties: false, required: ['status', 'resumo', 'entregas', 'pendencias', 'aprendizados', 'artefatos', 'segredos'],
   properties: {
     status: { type: 'string', enum: ['concluida', 'bloqueada'], description: 'Use bloqueada se faltou algo para cumprir os critérios ou se outra tarefa não deve seguir a partir daqui.' },
     resumo: { type: 'string', description: 'O que quem depende desta tarefa precisa saber, em Markdown.' },
@@ -35,6 +38,7 @@ const ESQUEMA_TAREFA = {
     pendencias: { type: 'array', items: { type: 'string' }, description: 'O que sobrou para a pessoa fazer, incluindo comandos exatos.' },
     aprendizados: ESQUEMA_APRENDIZADOS,
     artefatos: ESQUEMA_ARTEFATOS,
+    segredos: ESQUEMA_PEDIDOS,
   },
 };
 
@@ -110,6 +114,8 @@ export interface Contexto {
   /** Abre uma página no navegador isolado. Ausente fora do app. */
   abrirPagina?: (url: string) => Promise<Pagina>;
   aoVivo?: (projeto: string, tarefa: string, titulo: string, passo: string, png?: Uint8Array) => void;
+  cofre?: Cofre;
+  ponte?: Ponte;
   /** Avisa a pessoa mesmo com a janela fechada. */
   notificar?: (titulo: string, texto: string) => void;
 }
@@ -156,6 +162,7 @@ export class Motor {
     this.travas = new Travas(join(this.loja.pasta, 'travas'), this.estado.travasAceitas ??= {});
     this.artefatos = new Artefatos(this.loja.pastaArtefatos);
     if (semearAgentes(cx.equipeInicial, this.loja.pastaAgentes)) this.estado.equipeAceita = assinatura(this.lerDisco().agentes);
+    this.soltarDoCofre(); // a chave pode ter chegado com este projeto fechado
     const planos = this.estado.planos ?? [];
     // Reabrir o app nunca volta a gastar cota sozinho, nem com a correção de um conjunto que falhe agora.
     if (this.estado.tarefas.some((t) => t.status === 'aguardando') || planos.some((p) => this.terminou(p)) || this.estado.missao?.situacao === 'executando') this.estado.pausado = true;
@@ -187,6 +194,9 @@ export class Motor {
         this.disco = null;
         return id;
       },
+      lerFoto: (id) => { try { return readFileSync(this.artefatos.caminho(id)); } catch { return null; } },
+      ...(this.cx.ponte && { abrirSessao: (rede: boolean, tarefa?: string) => this.cx.ponte!.abrir(this.workspace.id, rede, tarefa) }),
+      ...(this.cx.cofre && { exigirCofre: (t: Tarefa, x: ResultadoTarefa) => this.exigirCofre(t, x) }),
       ...(this.cx.abrirPagina && { abrirPagina: this.cx.abrirPagina }),
       ...(this.cx.aoVivo && { aoVivo: (tarefa, titulo, passo, png) => this.cx.aoVivo!(this.workspace.id, tarefa, titulo, passo, png) }),
     };
@@ -319,6 +329,101 @@ export class Motor {
     } catch { /* sem juízo, ficam esperando a pessoa */ } finally { this.julgando = false; }
   }
 
+  // ---------- cofre ----------
+
+  private blocoCofre(): string {
+    if (!this.cx.cofre) return '';
+    return blocoDoCofre(this.cx.cofre.doProjeto(this.workspace.id), (this.estado.pedidosCofre ?? []).filter((p) => p.estado === 'recusado').map((p) => p.nome));
+  }
+  /** Registra o que falta e devolve os nomes que ainda dependem da pessoa. */
+  private pedirAoCofre(pedidos: PedidoSegredo[], de: string, tarefa?: string): string[] {
+    if (!this.cx.cofre) return [];
+    const tem = new Set(this.cx.cofre.doProjeto(this.workspace.id).map((s) => s.nome));
+    const lista = this.estado.pedidosCofre ??= [];
+    const faltam: string[] = [];
+    for (const p of pedidos) {
+      if (tem.has(p.nome)) continue;
+      let ja = lista.find((x) => x.nome === p.nome);
+      if (ja?.estado === 'recusado') continue;
+      if (!ja) lista.push(ja = { ...p, id: randomUUID(), de, em: new Date().toISOString(), tarefas: [], estado: 'aberto' });
+      if (tarefa && !ja.tarefas.includes(tarefa)) ja.tarefas.push(tarefa);
+      faltam.push(p.nome);
+    }
+    return faltam;
+  }
+  /** O que esta resposta do arquiteto pediu e a pessoa ainda não resolveu. Pedidos de outras tarefas não a seguram. */
+  private faltaDe(m: Mensagem) { return this.faltaNoCofre.filter((p) => m.segredos?.includes(p.nome)); }
+  private exigirCofre(t: Tarefa, r: ResultadoTarefa) {
+    const faltam = this.pedirAoCofre(r.segredos ?? [], t.agente, t.id);
+    if (faltam.length) throw new EsperaCofre(faltam);
+  }
+  /** Esquece o que só o arquiteto pediu, menos o que continua valendo. */
+  private largarPedidos(menos: string[] = []) {
+    this.estado.pedidosCofre = this.estado.pedidosCofre?.filter((p) => p.estado === 'recusado' || p.de !== ARQUITETO || p.tarefas.length > 0 || menos.includes(p.nome));
+  }
+  /** O plano que pediu a chave terminou sem ninguém precisar dela. */
+  private aposentarPedidos() {
+    const fim = (id: string) => { const t = this.estado.tarefas.find((x) => x.id === id); return !t || t.status === 'concluida' || t.status === 'cancelada'; };
+    const vivos = this.estado.mensagens.filter((m) => m.segredos?.length && !(m.plano?.criadas && m.plano.criadas.every(fim))).flatMap((m) => m.segredos!);
+    this.largarPedidos(vivos);
+  }
+  get faltaNoCofre(): PedidoCofre[] { return (this.estado.pedidosCofre ?? []).filter((p) => p.estado === 'aberto'); }
+  /** Confere o que já chegou e devolve à fila as tarefas que esperavam. Não mexe na pausa: quem pausou continua mandando. */
+  private soltarDoCofre() {
+    const { cofre } = this.cx;
+    if (!cofre) return;
+    const tem = new Set(cofre.doProjeto(this.workspace.id).map((s) => s.nome));
+    if (this.estado.pedidosCofre) this.estado.pedidosCofre = this.estado.pedidosCofre.filter((p) => !tem.has(p.nome));
+    const abertos = new Set(this.faltaNoCofre.map((p) => p.nome));
+    for (const t of this.estado.tarefas) {
+      if (t.status !== 'atencao' || !t.esperaCofre || t.esperaCofre.some((n) => abertos.has(n))) continue;
+      t.status = 'aguardando';
+      delete t.esperaCofre;
+      delete t.motivo;
+    }
+  }
+  /** O cofre mudou ou a pessoa decidiu seguir sem uma chave. */
+  verCofre() {
+    if (this.fechado) return;
+    this.soltarDoCofre();
+    this.mudou();
+    this.avancar();
+    const { missao } = this.estado;
+    if (!missao?.esperaCofre || !this.autonomo || this.estado.pausado || this.conversas.has('arquiteto') || this.conversas.has('missao')) return;
+    const m = this.estado.mensagens.find((x) => x.id === missao.esperaCofre);
+    if (m && this.faltaDe(m).length) return;
+    // Uma pergunta feita depois pode mudar o plano: ela vem primeiro.
+    const ultima = this.estado.mensagens.findLast((x) => x.autor === 'arquiteto' && !x.erro);
+    if (ultima && ultima !== m && ultima.perguntas?.length) return;
+    delete missao.esperaCofre;
+    if (m?.plano?.estado === 'proposto') { missao.situacao = 'planejando'; void this.seguir(m.id); return; }
+    // Pediu a chave antes de planejar, ou a conversa foi guardada: ele continua de onde parou.
+    if (!m?.plano) { void this.conversar('As chaves que faltavam foram resolvidas: veja no cofre o que existe e o que a pessoa dispensou. Continue o pedido.', 'app').catch((e: Error) => this.chamarPessoa(e.message)); return; }
+    this.mudou();
+  }
+  recusarPedido(id: string) {
+    const p = this.faltaNoCofre.find((x) => x.id === id);
+    if (!p) return;
+    p.estado = 'recusado';
+    p.tarefas = [];
+    this.verCofre();
+  }
+  /** Mudou de ideia: o próximo agente que precisar pode pedir. */
+  reabrirPedido(id: string) {
+    this.estado.pedidosCofre = this.estado.pedidosCofre?.filter((p) => p.id !== id || p.estado !== 'recusado');
+    this.mudou();
+  }
+  /** Tarefas que não vão mais acontecer deixam de pedir. O que o arquiteto pediu continua. */
+  private desistirDoCofre(ids: string[]) {
+    for (const t of this.estado.tarefas) if (ids.includes(t.id)) delete t.esperaCofre;
+    if (!this.estado.pedidosCofre) return;
+    this.estado.pedidosCofre = this.estado.pedidosCofre.filter((p) => {
+      const antes = p.tarefas.length;
+      p.tarefas = p.tarefas.filter((t) => !ids.includes(t));
+      return p.estado === 'recusado' || p.de === ARQUITETO || p.tarefas.length > 0 || antes === 0;
+    });
+  }
+
   // ---------- conversas ----------
 
   /** Uma conversa de cada tipo por vez, com botão de parar e registro do que está sendo feito. */
@@ -342,7 +447,8 @@ export class Motor {
     // Uma resposta que falhou ou foi interrompida não conta: o pedido ainda é o primeiro.
     const primeira = !this.estado.mensagens.some((m) => m.autor !== 'usuario' && !m.erro);
     // Respostas ao facilitador e o atalho para o plano continuam o mesmo pedido.
-    if (autor === 'usuario') this.estado.missao = this.estado.missao && (this.estado.conduz || para === 'arquiteto') ? { ...this.estado.missao, situacao: 'planejando' } : { pedido: texto, planos: 0, criticado: false, situacao: 'planejando' };
+    if (autor === 'usuario') this.estado.missao = this.estado.missao?.esperaCofre ? { ...this.estado.missao, pedido: `${this.estado.missao.pedido}\n\nDepois a pessoa disse: ${texto}`.slice(-6_000), situacao: 'planejando' }
+      : this.estado.missao && (this.estado.conduz || para === 'arquiteto') ? { ...this.estado.missao, situacao: 'planejando' } : { pedido: texto, planos: 0, criticado: false, situacao: 'planejando' };
     this.estado.mensagens.push({ id: randomUUID(), autor, texto, em: new Date().toISOString(), ...(anexos.length && { anexos }) });
     let resposta: Mensagem | undefined;
     const responder = (m: Partial<Mensagem> & { texto: string }) =>
@@ -358,9 +464,9 @@ export class Motor {
         let vistos: unknown;
         const feito = await this.cx.executor.executar({
           tipo: 'arquitetura', sistema, esquema: esquemaArquiteto(nomes),
-          prompt: promptArquiteto(this.estado, this.equipe, lerSinais(this.workspace.pasta), this.loja.decisoes(), this.memoriaPara(texto), this.autonomo),
+          prompt: promptArquiteto(this.estado, this.equipe, lerSinais(this.workspace.pasta), this.loja.decisoes(), this.memoriaPara(texto), this.autonomo, this.blocoCofre()),
           projeto: this.workspace.pasta, acesso: 'leitura', web: true, sinal,
-          conferir: (d) => { const r = conferirResposta(d, nomes, this.dependiveis()); novos = conferirAprendizados(d.aprendizados); vistos = d.artefatos; return r; },
+          conferir: (d) => { const r = conferirResposta(d, nomes, this.dependiveis(), this.cx.equipeInicial, existsSync(join(this.workspace.pasta, 'DESIGN.md'))); novos = conferirAprendizados(d.aprendizados); vistos = d.artefatos; return r; },
           aoAgir: (a) => this.registrar(ARQUITETO, a),
         });
         const r = feito.dados as ReturnType<typeof conferirResposta>;
@@ -368,6 +474,14 @@ export class Motor {
         // Um plano novo aposenta os anteriores: aprovar um velho por engano criaria trabalho duplicado.
         if (r.plano) for (const m of this.estado.mensagens) if (m.plano?.estado === 'proposto') m.plano.estado = 'substituido';
         if (r.arquitetura) { this.estado.arquitetura = r.arquitetura; this.escreverArquitetura(); }
+        // Um plano novo aposenta o que só o anterior pedia.
+        if (r.plano) this.largarPedidos(r.segredos.map((p) => p.nome));
+        if (r.desistiu) {
+          for (const m of this.estado.mensagens) if (m.plano?.estado === 'proposto') m.plano.estado = 'substituido';
+          delete this.estado.missao?.esperaCofre;
+          this.largarPedidos();
+        }
+        this.pedirAoCofre(r.segredos, ARQUITETO);
         this.aprender(novos, 'conversa com o arquiteto');
         const artefatos = this.guardarArtefatos(vistos, ARQUITETO);
         responder({
@@ -375,6 +489,7 @@ export class Motor {
           ...(artefatos.length && { artefatos }),
           ...(r.arquitetura && { arquiteturaMudou: true }),
           ...(r.diagnostico && { diagnostico: r.diagnostico }),
+          ...(r.segredos.length && { segredos: r.segredos.map((p) => p.nome) }),
           ...(r.perguntas.length && { perguntas: r.perguntas }),
           ...(r.decisoes.length && { decisoes: r.decisoes.map((d) => ({ ...d, estado: 'proposta' as const })) }),
           ...(r.plano && { plano: { ...r.plano, estado: 'proposto' as const } }),
@@ -385,7 +500,11 @@ export class Motor {
       }
     });
     if (this.autonomo && !this.fechado && this.quemPensa === 'arquiteto') {
-      if (resposta) void this.seguir(resposta.id);
+      const esperava = this.estado.missao?.esperaCofre;
+      // Uma dúvida no meio da espera não cancela o plano que aguarda a chave.
+      // Nem o começa sozinho: a pessoa pode ter desistido ou deixado uma pergunta aberta. O botão Continuar fica à mão.
+      if (esperava && !resposta?.plano) { if (this.estado.missao) this.estado.missao.situacao = 'parada'; this.mudou(); }
+      else if (resposta) { delete this.estado.missao?.esperaCofre; void this.seguir(resposta.id); }
       else this.chamarPessoa(this.estado.mensagens.at(-1)?.texto ?? 'O arquiteto não respondeu.');
     }
   }
@@ -397,7 +516,7 @@ export class Motor {
     this.estado.mensagens = [];
     delete this.estado.conduz;
     // Uma missão em execução continua: ela depende do quadro, não da conversa.
-    if (this.estado.missao?.situacao !== 'executando') delete this.estado.missao;
+    if (this.estado.missao?.situacao !== 'executando') { delete this.estado.missao; this.largarPedidos(); }
     this.mudou();
   }
   pararConversa() { this.conversas.get('arquiteto')?.abort(); this.conversas.get('equipe')?.abort(); this.pararMissao(); }
@@ -522,6 +641,15 @@ export class Motor {
       } catch { /* continua como sugestão para a pessoa */ }
     }
   }
+  /** Os especialistas de um plano aprovado. Quem aprovou o plano viu as instruções no cartão dele. */
+  private criarEspecialistas(plano: Plano) {
+    const novos = (plano.equipe ?? []).filter((a) => !DE_CONVERSA.has(a.nome) && !this.agentes.some((x) => x.nome === a.nome));
+    if (!novos.length) return;
+    this.exigirEquipe();
+    for (const a of novos) writeFileSync(join(this.loja.pastaAgentes, `${a.nome}.md`), agenteEmMarkdown(a), { flag: 'wx' });
+    this.disco = null;
+    this.estado.equipeAceita = assinatura(this.agentes);
+  }
   criarAgente(nome: string) {
     const a = this.estado.propostaEquipe?.agentes.find((x) => x.nome === nome);
     if (!a) throw new Error('Este agente não está mais na proposta.');
@@ -595,7 +723,7 @@ export class Motor {
     if (m.plano?.estado !== 'proposto') throw new Error('Este plano não está mais disponível para aprovação.');
     if (m.decisoes?.some((d) => d.estado === 'proposta')) throw new Error('Aceite ou recuse as decisões deste plano antes de aprovar.');
     if (m.decisoes?.some((d) => d.estado === 'recusada')) throw new Error('Este plano conta com uma decisão que você recusou. Peça ao arquiteto um plano novo.');
-    conferirPlano(m.plano, this.equipe.map((a) => a.nome), this.dependiveis());
+    conferirPlano(m.plano, [...this.equipe.map((a) => a.nome), ...(m.plano.equipe ?? []).map((a) => a.nome)], this.dependiveis());
     const novas = new Set(m.plano.tarefas.map((t) => t.id));
     for (const id of m.plano.tarefas.flatMap((t) => t.dependeDe).filter((d) => !novas.has(d))) {
       // A branch do plano novo sai da sua; sem a entrega, o código de que ele depende não estaria lá.
@@ -607,6 +735,7 @@ export class Motor {
     let aberto: PlanoEmCurso | undefined;
     m.plano.estado = 'aprovado'; // já aqui, para um segundo clique não criar tudo de novo
     try {
+      this.criarEspecialistas(m.plano);
       await this.oficina.olharGit();
       const plano = m.plano.tarefas.some((t) => t.editaArquivos) && this.oficina.isolado ? await this.abrirPlano(m.plano.objetivo) : undefined;
       aberto = plano;
@@ -633,7 +762,7 @@ export class Motor {
       throw e;
     } finally { this.mudou(); }
     // Se a pessoa fez outro pedido no meio, a missão atual não é a deste plano.
-    if (missao && this.estado.missao === missao) { missao.situacao = 'executando'; missao.criticado = false; }
+    if (missao && this.estado.missao === missao) { missao.situacao = 'executando'; missao.criticado = false; delete missao.esperaCofre; }
     this.avancar();
   }
   private async abrirPlano(objetivo: string): Promise<PlanoEmCurso> {
@@ -717,6 +846,7 @@ export class Motor {
   private retomarMissao() {
     if (!this.autonomo || this.estado.pausado || this.fechado) return;
     for (const t of this.estado.tarefas) if (t.status === 'atencao') void this.resgatar(t);
+    if (this.estado.missao?.esperaCofre) this.verCofre();
     for (const p of this.estado.planos ?? []) if (p.estado === 'pronto' && !p.problema) void this.entregarSozinho(p);
     this.verPlanos();
     this.verMissao();
@@ -756,12 +886,19 @@ export class Motor {
     const missao = this.estado.missao;
     const m = this.estado.mensagens.find((x) => x.id === idMensagem);
     if (!missao || !m) return;
+    const falta = this.faltaDe(m);
     if (!m.plano) {
       if (m.perguntas?.length) return this.chamarPessoa(m.perguntas[0].pergunta);
+      if (falta.length) { missao.esperaCofre = m.id; return this.chamarPessoa(`Falta guardar no cofre: ${falta.map((p) => p.servico).join(', ')}.`); }
       missao.situacao = 'terminada';
       this.mudou();
       if (missao.planos) this.cx.notificar?.(`${this.workspace.nome}: pronto`, m.texto.replace(/[#*`]/g, '').slice(0, 200));
       return;
+    }
+    if (falta.length) {
+      // Começar sem a chave faria os testes falharem e gastaria as tentativas à toa.
+      missao.esperaCofre = m.id;
+      return this.chamarPessoa(`Falta guardar no cofre: ${falta.map((p) => p.servico).join(', ')}.`);
     }
     const plano = m.plano;
     const { pausas } = this;
@@ -841,7 +978,8 @@ export class Motor {
     const cotas = [...this.cx.executor.roteador.cotas.values()].map((c) => c.restante).filter((n): n is number => n !== undefined);
     if (cotas.length && Math.max(...cotas) < COTA_MINIMA) return this.chamarPessoa('As cotas das suas assinaturas estão no fim. Parei antes de gastar o resto.');
     const abertura = canceladas.length === dele.length ? 'O plano parou: todas as tarefas foram canceladas.' : ultimo && ultimo.estado !== 'entregue' ? 'As tarefas terminaram.' : 'O plano terminou e foi entregue.';
-    const v = ultimo?.estado === 'entregue' ? ultimo.verificacoes ?? [] : [];
+    // Sem Git não há conferência do conjunto: vale a última de cada tarefa.
+    const v = ultimo?.estado === 'entregue' ? ultimo.verificacoes ?? [] : ultimo ? [] : dele.flatMap((t) => (t.status === 'concluida' ? t.ciclo?.verificacoes ?? [] : []));
     const curto = v.length ? ` ${v.filter((x) => x.ok).length} de ${v.length} verificações passaram.` : '';
     // Os nomes interessam ao arquiteto; na tela aparece só a primeira linha.
     const provas = v.length ? `\n\nO app rodou no conjunto: ${v.map((x) => `${x.nome} (${x.ok ? 'passou' : 'falhou'})`).join(', ')}.` : '';
@@ -851,7 +989,7 @@ export class Motor {
 
   /** Uma tarefa travou sem ninguém olhando: o arquiteto investiga e decide. */
   private async resgatar(t: Tarefa) {
-    if (!this.autonomo || this.fechado || this.estado.pausado || this.resgates.has(t.id)) return;
+    if (!this.autonomo || this.fechado || this.estado.pausado || this.resgates.has(t.id) || t.esperaCofre) return;
     if ((t.resgates ?? 0) >= MAX_RESGATES) return this.chamarPessoa(`${t.id} travou: ${t.motivo ?? t.titulo}`);
     const controle = new AbortController();
     this.resgates.set(t.id, controle);
@@ -908,6 +1046,9 @@ export class Motor {
       if (t.status !== 'concluida' && t.status !== 'cancelada') { t.status = 'cancelada'; t.motivo = 'O plano foi descartado.'; }
       this.execucoes.get(t.id)?.abort();
     }
+    this.desistirDoCofre(dele.map((t) => t.id));
+    const espera = this.estado.mensagens.find((m) => m.id === this.estado.missao?.esperaCofre);
+    this.largarPedidos(espera?.segredos);
     this.mudou();
     const conferencia = this.conferencias.get(id);
     conferencia?.controle.abort();
@@ -972,6 +1113,7 @@ export class Motor {
     delete t.motivo;
     delete t.resultado;
     delete t.liberaEm;
+    if (t.esperaCofre) this.desistirDoCofre([t.id]);
     t.esperas = 0;
     this.mudou();
     this.avancar();
@@ -992,6 +1134,8 @@ export class Motor {
     // As que foram canceladas só por dependerem desta voltam junto.
     for (const x of this.estado.tarefas) if (x.status === 'cancelada' && x.canceladaCom === id) { x.status = 'aguardando'; delete x.motivo; delete x.canceladaCom; }
     delete t.canceladaCom;
+    delete t.recusasVisuais;
+    t.baseVisual = t.ciclo?.rodada ?? 0;
     if (orientacao.trim()) t.orientacoes.push(orientacao.trim());
     if (t.ciclo?.etapa === 'pessoa') t.resposta = { acao: 'tentar', orientacao: orientacao.trim() };
     this.voltarParaFila(t);
@@ -1024,6 +1168,7 @@ export class Motor {
     t.status = 'cancelada';
     t.motivo = motivo;
     this.resgates.get(id)?.abort();
+    this.desistirDoCofre([id]);
     for (const campo of ['liberaEm', 'resposta', 'erroVisto', 'aprendizados'] as const) delete t[campo];
     // Quem esperava por ela nunca poderia começar, e o plano ficaria preso.
     for (const x of this.dependentesDe(id)) if (x.status === 'aguardando') { x.status = 'cancelada'; x.canceladaCom = id; x.motivo = `Cancelada junto com ${id}, de que ela depende.`; }
@@ -1054,6 +1199,8 @@ export class Motor {
     const { skills } = this.lerDisco();
     return promptTarefa(t, this.estado.tarefas, this.loja.decisoes(), [
       this.memoriaPara(`${t.titulo} ${t.descricao} ${t.setor}`),
+      this.blocoCofre(),
+      t.tipo === 'interface' ? blocoVisual(skills) : '',
       skills.length ? `## Skills instaladas\nSe uma servir para a tarefa, leia o arquivo antes de começar:\n${skills.map((s) => `- ${s.nome}: ${s.descricao} (.jonathan/skills/${s.nome}/SKILL.md)`).join('\n')}` : '',
     ]);
   }
@@ -1070,7 +1217,7 @@ export class Motor {
       t.artefatos = feitos;
     }
     const textos = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-    return { status: d.status, resumo: d.resumo, entregas: textos(d.entregas), pendencias: textos(d.pendencias) };
+    return { status: d.status, resumo: d.resumo, entregas: textos(d.entregas), pendencias: textos(d.pendencias), segredos: conferirPedidos(d.segredos) };
   }
 
   /** Tarefa que só lê: uma chamada, sem ciclo. */
@@ -1087,6 +1234,7 @@ export class Motor {
       aoTentar: (o, modelo) => { t.modelo = modelo; t.familia = o.familia; t.provedor = o.provedor; this.mudou(); },
     }));
     t.tentativas.push({ modelo: feito.modelo, inicio: feito.inicio, fim: new Date().toISOString(), desfecho: feito.dados.status === 'concluida' ? 'concluída' : 'parou e pediu ajuda' });
+    this.exigirCofre(t, feito.dados);
     return feito.dados;
   }
 
@@ -1096,6 +1244,7 @@ export class Motor {
     delete t.motivo;
     delete t.liberaEm;
     delete t.revisor;
+    delete t.esperaCofre;
     delete t.naFila;
     this.execucoes.set(t.id, controle);
     this.atividades[t.id] = [];
@@ -1123,6 +1272,14 @@ export class Motor {
       if (t.editaArquivos) await this.arrumar(t);
     } catch (e) {
       if (controle.signal.aborted) return; // cancelar() já definiu o status
+      if (e instanceof EsperaCofre) {
+        t.status = 'atencao';
+        t.esperaCofre = e.nomes;
+        t.motivo = e.message;
+        this.soltarDoCofre(); // a pessoa pode ter guardado enquanto o agente terminava
+        if (t.status === 'atencao') this.cx.notificar?.(`${this.workspace.nome}: preciso de uma chave`, e.message);
+        return;
+      }
       t.motivo = (e as Error).message;
       t.esperas = (t.esperas ?? 0) + 1;
       if (e instanceof SemModelo && e.liberaEm && t.esperas <= MAX_ESPERAS) {
@@ -1131,6 +1288,7 @@ export class Motor {
       } else t.status = 'atencao';
     } finally {
       this.execucoes.delete(t.id);
+      if (t.status === 'concluida') this.aposentarPedidos();
       this.mudou();
       this.avancar();
       this.verPlanos();

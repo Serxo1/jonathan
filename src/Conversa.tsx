@@ -20,6 +20,9 @@ import { Escolha } from './Escolha.tsx';
 import { NomeModelo } from './Logo.tsx';
 import { CartaoResumo, Ideias } from './Entender.tsx';
 import { comIdeias, Perguntas, PerguntasFeitas } from './Perguntas.tsx';
+import { useState } from 'react';
+import { acharChave } from '../core/chaves.ts';
+import { AvisoChave } from './AvisoChave.tsx';
 import { api, chamadas, FASES } from './util.ts';
 
 /** Quem pede para pensar a ideia fala com o facilitador, em qualquer modo ou momento. */
@@ -37,8 +40,11 @@ export function Conversa({ retrato, pedir, irPara }: { retrato: Retrato; pedir: 
   const ultima = estado.mensagens.at(-1)?.id;
 
   const ultimoResumo = estado.mensagens.findLast((m) => m.resumo)?.id;
-  const enviar = (texto: string, anexos: string[] = []) => pedir(api.conversar(workspace.id, texto, anexos, PARA_PENSAR.some((p) => texto.startsWith(p)) ? 'facilitador' : undefined));
+  const enviar = (texto: string, anexos: string[] = [], assim = false) => pedir(api.conversar(workspace.id, texto, anexos, PARA_PENSAR.some((p) => texto.startsWith(p)) ? 'facilitador' : undefined, assim));
   const aberta = estado.mensagens.at(-1);
+  /** Respostas às perguntas que pararam porque parecem ter uma chave. */
+  const [resposta, setResposta] = useState({ de: '', texto: '' });
+  const responder = async (texto: string) => { if (acharChave(texto)) { setResposta({ de: aberta?.id ?? '', texto }); return false; } setResposta({ de: '', texto: '' }); return enviar(texto); };
   const perguntas = (aberta?.autor === 'arquiteto' || aberta?.autor === 'facilitador') && !arquitetoPensando ? comIdeias(aberta.perguntas, aberta.ideias) : [];
 
   return (
@@ -56,7 +62,7 @@ export function Conversa({ retrato, pedir, irPara }: { retrato: Retrato; pedir: 
                   ]} />
               </VStack>
             ) : perguntas.length ? (
-              <VStack width="100%" maxWidth={820} style={{ marginInline: 'auto' }}><Perguntas key={aberta!.id} id={aberta!.id} perguntas={perguntas} enviar={enviar} /></VStack>
+              <VStack width="100%" maxWidth={820} style={{ marginInline: 'auto' }}><Perguntas key={aberta!.id} id={aberta!.id} perguntas={perguntas} enviar={responder} /></VStack>
             ) : null}
             {estado.conduz && !arquitetoPensando ? (
               <HStack gap={2} vAlign="center" hAlign="center">
@@ -64,7 +70,9 @@ export function Conversa({ retrato, pedir, irPara }: { retrato: Retrato; pedir: 
                 <Button size="sm" variant="ghost" label="Ir direto ao plano" onClick={() => void pedir(api.conversar(workspace.id, 'Pode ir direto ao plano com o que já conversamos. Assuma o que faltar e me diga o que assumiu.', [], 'arquiteto'))} />
               </HStack>
             ) : null}
-            <Campo retrato={retrato} pedir={pedir} enviar={enviar} />
+            {resposta.texto && resposta.de === aberta?.id ? <VStack width="100%" maxWidth={820} style={{ marginInline: 'auto' }}><AvisoChave texto={resposta.texto} enviar={() => { const { texto } = resposta; setResposta({ de: '', texto: '' }); void enviar(texto, [], true); }} /></VStack> : null}
+            <FaltaChave retrato={retrato} pedir={pedir} irPara={irPara} />
+            <Campo retrato={retrato} pedir={pedir} enviar={enviar} irPara={irPara} />
           </VStack>
         }
         emptyState={
@@ -123,6 +131,32 @@ export function Conversa({ retrato, pedir, irPara }: { retrato: Retrato; pedir: 
   );
 }
 
+/** Fica acima do campo, fora do histórico: uma conversa nova não pode esconder o que está travando uma tarefa. */
+function FaltaChave({ retrato, pedir, irPara }: { retrato: Retrato; pedir: Pedir; irPara: IrPara }) {
+  const abertos = (retrato.estado.pedidosCofre ?? []).filter((p) => p.estado === 'aberto');
+  const p = abertos[0];
+  // Guardada por outro projeto ou com o app fechado: nada volta a gastar cota sem a pessoa pedir.
+  if (!p && retrato.estado.missao?.esperaCofre && retrato.config.autonomia === 'autonomo' && !retrato.arquitetoPensando && !retrato.fazendo) return (
+    <VStack width="100%" maxWidth={820} style={{ marginInline: 'auto' }}>
+      <Banner status="info" title="A chave que faltava já está no cofre" description="O plano pode começar." endContent={<Button size="sm" variant="primary" label="Continuar" onClick={() => void pedir(api.pausar(retrato.workspace.id, false))} />} />
+    </VStack>
+  );
+  if (!p) return null;
+  const resto = abertos.length - 1;
+  return (
+    <VStack width="100%" maxWidth={820} style={{ marginInline: 'auto' }}>
+      <Banner status="warning" title={`Preciso da chave: ${p.servico}`}
+        description={[p.paraQue, p.tarefas.length ? `${p.tarefas.join(', ')} espera por ela.` : '', resto ? `Depois ${resto === 1 ? 'falta mais 1' : `faltam mais ${resto}`}.` : ''].filter(Boolean).join(' ')}
+        endContent={
+          <HStack gap={2}>
+            <Button size="sm" variant="ghost" label="Seguir sem" tooltip="Uso um substituto falso nos testes. Dá para adicionar depois, em Ajustes, Cofre." onClick={() => void pedir(api.recusarPedido(retrato.workspace.id, p.id))} />
+            <Button size="sm" variant="primary" label="Adicionar no cofre" onClick={() => irPara('ajustes', `cofre/${p.id}`)} />
+          </HStack>
+        } />
+    </VStack>
+  );
+}
+
 function CartaoDiagnostico({ d }: { d: Diagnostico }) {
   return (
     <Card>
@@ -167,6 +201,16 @@ function CartaoPlano({ m, aoAprovar }: { m: Mensagem; aoAprovar: () => void }) {
             </VStack>
           </Collapsible>
         ))}
+        {plano.equipe?.length ? (
+          <VStack gap={2}>
+            <Text type="label">{plano.estado === 'aprovado' ? 'Entraram na equipe deste projeto' : 'Entram na equipe deste projeto'}</Text>
+            {plano.equipe.map((a) => (
+              <Collapsible key={a.nome} defaultIsOpen={false} trigger={<HStack gap={2} vAlign="center"><Avatar nome={a.nome} humor="feliz" tamanho={28} /><VStack><Text weight="medium">{a.nome}</Text><Text type="supporting" color="secondary">{a.descricao}</Text></VStack></HStack>}>
+                <Markdown density="compact" headingLevelStart={5}>{a.instrucoes}</Markdown>
+              </Collapsible>
+            ))}
+          </VStack>
+        ) : null}
         {plano.estado === 'proposto' ? <Text type="supporting" color="secondary">Abra cada tarefa para ler o que o agente vai receber.</Text> : null}
         {plano.estado === 'aprovado' ? <Text color="secondary">Plano aprovado. As tarefas estão no quadro.</Text>
           : plano.estado === 'substituido' ? <Text color="secondary">Substituído por um plano mais novo.</Text>

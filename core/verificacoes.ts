@@ -1,4 +1,5 @@
 // CI local: sugere comandos a partir do projeto e roda, isolados por sandbox-exec, os que a pessoa autorizou.
+import type { AbrirSessao } from './ponte.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
@@ -227,12 +228,12 @@ const semCaixa = (nome: string) => nome.replace(/[a-z]/gi, (c) => `[${c.toLowerC
 const qualquerCaixa = (regex: string) => regex.replace(/\\.|[a-z]/gi, (c) => (c.length > 1 ? c : `[${c.toLowerCase()}${c.toUpperCase()}]`));
 const literalRegex = (texto: string) => texto.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-export function perfilSandbox(pasta: string, rede: boolean, home: string, temp: string, cache = join(temp, 'cache')): string {
+export function perfilSandbox(pasta: string, rede: boolean, home: string, temp: string, cache = join(temp, 'cache'), soProjeto = rede): string {
   const [p, h, t, k] = [pasta, home, temp, cache].map(real);
   const sub = (c: string) => `(subpath ${aspas(c)})`;
   const soquetes = [sub(p), sub(t)];
-  // Quem tem internet pode mandar embora o que lê: da pasta pessoal, só vê o projeto, o próprio cache e as ferramentas.
-  const soFerramentas = rede ? [`(deny file-read-data ${sub(h)} (subpath "/Volumes"))`, `(allow file-read-data ${FERRAMENTAS_NA_HOME.map((c) => sub(join(h, c))).join(' ')})`] : [];
+  // Quem tem internet, ou usa o cofre, pode mandar embora o que lê: da pasta pessoal, só vê o projeto, o próprio cache e as ferramentas.
+  const soFerramentas = soProjeto ? [`(deny file-read-data ${sub(h)} (subpath "/Volumes"))`, `(allow file-read-data ${FERRAMENTAS_NA_HOME.map((c) => sub(join(h, c))).join(' ')})`] : [];
   return [
     '(version 1)',
     '(allow default)',
@@ -331,13 +332,13 @@ function conferirPasta(pasta: string): { alvo: string; home: string } {
 /**
  * Como abrir um zsh isolado em `pasta`, com o ambiente limpo. Quem chama apaga `temp` quando o processo acabar.
  */
-export function isolar(pasta: string, argumentos: string[], rede: boolean, pastaCache?: string): { programa: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; temp: string } {
+export function isolar(pasta: string, argumentos: string[], rede: boolean, pastaCache?: string, soProjeto = rede): { programa: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; temp: string } {
   const { alvo, home } = conferirPasta(pasta);
   const temp = real(mkdtempSync(join(tmpdir(), 'orq-ver-')));
   try {
     const cache = pastaCache ?? join(temp, 'cache');
     mkdirSync(cache, { recursive: true });
-    const perfil = perfilSandbox(alvo, rede, home, temp, cache);
+    const perfil = perfilSandbox(alvo, rede, home, temp, cache, soProjeto);
     // -f: sem ele o zsh carregaria os arquivos de inicialização da pessoa, que costumam exportar tokens.
     return { programa: SANDBOX, args: ['-p', perfil, '/bin/zsh', '-f', ...argumentos], cwd: alvo, env: ambiente(home, temp, rede, real(cache)), temp };
   } catch (e) {
@@ -346,7 +347,7 @@ export function isolar(pasta: string, argumentos: string[], rede: boolean, pasta
   }
 }
 
-export async function rodarVerificacao(v: Verificacao, pasta: string, sinal: AbortSignal, aoSair?: (texto: string) => void, pastaCache?: string): Promise<ResultadoVerificacao> {
+export async function rodarVerificacao(v: Verificacao, pasta: string, sinal: AbortSignal, aoSair?: (texto: string) => void, pastaCache?: string, abrirSessao?: AbrirSessao): Promise<ResultadoVerificacao> {
   conferirPasta(pasta);
 
   const inicio = Date.now();
@@ -354,10 +355,16 @@ export async function rodarVerificacao(v: Verificacao, pasta: string, sinal: Abo
     ({ id: v.id, nome: v.nome, ok, codigo, duracaoMs: Date.now() - inicio, saida, ...(motivo && { motivo }) });
   if (sinal.aborted) return resultado(false, null, '', 'cancelado');
 
-  const { programa, args, cwd, env, temp } = isolar(pasta, ['-c', v.comando], v.rede, pastaCache);
+  // Instalar dependências roda código de terceiros: nunca com o cofre por perto.
+  const sessao = v.preparo ? undefined : await abrirSessao?.(v.rede);
+  let temp = '';
   try {
+    const { programa, args, cwd, env, temp: t } = isolar(pasta, ['-c', v.comando], v.rede, pastaCache, v.rede || !!sessao);
+    temp = t;
+    if (sessao) Object.assign(env, sessao.instalar(temp));
     return await new Promise((resolver) => {
       const filho = spawn(programa, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      sessao?.dono(filho.pid);
       vivos.add(filho);
       let saida = '';
       let motivo: ResultadoVerificacao['motivo'];
@@ -384,7 +391,8 @@ export async function rodarVerificacao(v: Verificacao, pasta: string, sinal: Abo
         vivos.delete(filho);
         for (const t of [total, forcar, folga]) clearTimeout(t);
         sinal.removeEventListener('abort', abortar);
-        const texto = cauda(limpar(falha ? `${saida}\n${falha.message}` : saida));
+        const dica = codigo === 0 ? '' : sessao?.dica();
+        const texto = cauda(limpar([saida, falha?.message, dica].filter(Boolean).join('\n')));
         const porque = motivo ?? (falha ? 'falha' : undefined);
         resolver(resultado(codigo === 0 && !porque, codigo, texto, porque));
       };
@@ -397,15 +405,16 @@ export async function rodarVerificacao(v: Verificacao, pasta: string, sinal: Abo
       filho.on('close', (codigo) => terminar(codigo));
     });
   } finally {
-    try { rmSync(temp, { recursive: true, force: true }); } catch { /* o sistema limpa depois */ }
+    sessao?.fechar();
+    if (temp) try { rmSync(temp, { recursive: true, force: true }); } catch { /* o sistema limpa depois */ }
   }
 }
 
-export async function rodarVerificacoes(lista: Verificacao[], pasta: string, sinal: AbortSignal, aoSair?: (texto: string) => void, pastaCache?: string): Promise<ResultadoVerificacao[]> {
+export async function rodarVerificacoes(lista: Verificacao[], pasta: string, sinal: AbortSignal, aoSair?: (texto: string) => void, pastaCache?: string, abrirSessao?: AbrirSessao): Promise<ResultadoVerificacao[]> {
   const resultados: ResultadoVerificacao[] = [];
   for (const v of lista) {
     if (sinal.aborted) break;
-    const r = await rodarVerificacao(v, pasta, sinal, aoSair, pastaCache);
+    const r = await rodarVerificacao(v, pasta, sinal, aoSair, pastaCache, abrirSessao);
     resultados.push(r);
     if (v.preparo && !r.ok) break;
   }

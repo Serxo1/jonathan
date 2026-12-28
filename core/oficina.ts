@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Ciclos, type Ambiente, type Desfecho } from './ciclo.ts';
@@ -10,8 +10,10 @@ import { ErroProvedor } from './processo.ts';
 import { SemFolego, type Recursos } from './recursos.ts';
 import { DESLIGA_TRAVA, ESQUEMA_TRAVA, montarTrava, promptTrava, provarTrava, verificarTravas } from './travas.ts';
 import { conferirRespostaRoteiros, conferirRoteiros, ESQUEMA_ROTEIROS, promptRoteiros, resumoDaFalha, rodarRoteiro, type Pagina, type RespostaRoteiros } from './roteiro.ts';
+import type { Sessao } from './ponte.ts';
 import { descobrirServidor, subirServidor } from './servidor.ts';
 import type { Atividade, ConfigProjeto, Diferenca, EstadoGit, OpcaoModelo, Parecer, PlanoEmCurso, Problema, ResultadoRoteiro, ResultadoTarefa, ResultadoVerificacao, Roteiro, RoteiroGuardado, Tarefa, Tentativa, Trava, Verificacao, Workspace } from './tipos.ts';
+import { conferirOlhar, ESQUEMA_OLHAR, juntarPareceres, LARGURAS, promptOlhar } from './visual.ts';
 import { rodarVerificacoes, sugerirVerificacoes } from './verificacoes.ts';
 
 export const CONFIG_PADRAO: ConfigProjeto = { usarGit: true, verificacoes: [], revisarCodigo: true, maxRodadas: 3, sugerirTravas: true, economizarActions: false, testarNaTela: true, comandoServidor: '', autonomia: 'acompanhar', aoTerminar: 'juntar' };
@@ -58,10 +60,15 @@ export interface Casa {
   registroRoteiros(): Record<string, RoteiroGuardado>;
   /** Guarda a foto como artefato e devolve o id. */
   guardarFoto(titulo: string, png: Uint8Array, tarefa?: string): string;
+  lerFoto?(id: string): Uint8Array | null;
   /** Mostra a página à pessoa enquanto o agente a usa. Sem `png`, o teste acabou. */
   aoVivo?(tarefa: string, titulo: string, passo: string, png?: Uint8Array): void;
   /** Só existe dentro do app: nos testes e sem janela não há navegador. */
   abrirPagina?: (url: string) => Promise<Pagina>;
+  /** Acesso ao cofre para um comando. Ausente quando não há cofre. */
+  abrirSessao?(rede: boolean, tarefa?: string): Promise<Sessao | undefined>;
+  /** Para a tarefa quando o agente pediu uma chave que ainda não existe. */
+  exigirCofre?(t: Tarefa, r: ResultadoTarefa): void;
 }
 
 const MANIFESTO = /(^|\/)(package\.json|pyproject\.toml|requirements[^/]*\.txt|Cargo\.toml|go\.mod|Gemfile|composer\.json)$/;
@@ -157,48 +164,7 @@ export class Oficina {
       aoFalhar: (x: Tentativa) => { t.tentativas.push(x); this.casa.mudou(); },
     };
 
-    return {
-      preparar: async () => {
-        if (!emGit()) return;
-        await this.git.prepararPlano(t.plano!);
-        Object.assign(t, await this.git.prepararTarefa(t.plano!, t.id));
-        this.casa.mudou();
-      },
-
-      implementar: async ({ rodada, correcoes, conflitos }, sinal) => {
-        // Reabrir o app ou limpar pastas pode ter apagado a worktree; a branch guarda o trabalho.
-        if (emGit()) Object.assign(t, await this.git.prepararTarefa(t.plano!, t.id));
-        const prompt = [
-          this.casa.promptTarefa(t),
-          ...(conflitos.length ? [`## Conflitos para resolver\nOutra tarefa mudou os mesmos trechos. Abra cada arquivo, junte as duas intenções e apague os marcadores (<<<<<<<, =======, >>>>>>>):\n${conflitos.map((c) => `- ${c}`).join('\n')}`] : []),
-          ...(correcoes ? [`## Rodada ${rodada}: o que precisa ser corrigido\n${correcoes}`] : []),
-        ].join('\n\n');
-        t.iniciada = true;
-        const feito = await this.comVez(t, 'agente', sinal, (s) => this.executor.executar({
-          tipo: t.tipo, sistema: this.casa.instrucoes(t.agente), prompt, esquema: this.casa.esquemaTarefa,
-          projeto: pasta(), acesso: 'edicao', web: false, sinal: s, ...anotar,
-          ...(t.reforco && { opcoes: this.executor.roteador.opcoes('arquitetura') }),
-          conferir: (d) => this.casa.conferirTarefa(t, d),
-          aoAlterar: (a) => { if (!t.arquivos.includes(a)) { t.arquivos.push(a); this.casa.mudou(); } },
-          aoTentar: (o: OpcaoModelo, modelo: string) => { t.modelo = modelo; t.familia = o.familia; t.provedor = o.provedor; this.casa.mudou(); },
-        }));
-        t.tentativas.push({ modelo: feito.modelo, inicio: feito.inicio, fim: new Date().toISOString(), desfecho: feito.dados.status === 'concluida' ? `rodada ${rodada} entregue` : 'parou e pediu ajuda' });
-        await salvar(`${t.id}: ${t.titulo}${rodada > 1 ? ` (rodada ${rodada})` : ''}`);
-        return feito.dados;
-      },
-
-      verificar: async (sinal) => {
-        if (emGit()) await salvar(`${t.id}: ajustes`);
-        if (erroAoSalvar) return [{ id: 'juncao', nome: 'Juntar com o plano', ok: false, codigo: null, duracaoMs: 0, saida: erroAoSalvar }];
-        if (emGit() && this.casa.travas().some((x) => x.aceita) && DESLIGA_TRAVA.test((await this.git.diferenca({ plano: t.plano!, tarefa: t.id })).texto)) {
-          return [{ id: 'travas', nome: 'Travas do projeto', ok: false, codigo: null, duracaoMs: 0, saida: 'A mudança inclui um comentário ast-grep-ignore, que desliga uma trava. Remova o comentário e corrija o código que a trava acusa.' }];
-        }
-        return this.verificarPasta(pasta(), sinal, t.arquivos, emGit(), t);
-      },
-
-      testar: (sinal) => this.testarNaTela(t, pasta(), sinal, emGit()),
-
-      revisar: async (sinal) => {
+    const revisarCodigo = async (sinal: AbortSignal): Promise<Parecer | null> => {
         if (!this.casa.config().revisarCodigo) return null;
         const diff = emGit() ? await this.git.diferenca({ plano: t.plano!, tarefa: t.id }) : null;
         if (diff && !diff.arquivos.length) return { aprovado: true, resumo: 'A tarefa não mudou nenhum arquivo.', problemas: [] };
@@ -226,6 +192,54 @@ export class Oficina {
           this.casa.mudou();
         }
         return parecer;
+      };
+
+    return {
+      preparar: async () => {
+        if (!emGit()) return;
+        await this.git.prepararPlano(t.plano!);
+        Object.assign(t, await this.git.prepararTarefa(t.plano!, t.id));
+        this.casa.mudou();
+      },
+
+      implementar: async ({ rodada, correcoes, conflitos }, sinal) => {
+        // Reabrir o app ou limpar pastas pode ter apagado a worktree; a branch guarda o trabalho.
+        if (emGit()) Object.assign(t, await this.git.prepararTarefa(t.plano!, t.id));
+        const prompt = [
+          this.casa.promptTarefa(t),
+          ...(conflitos.length ? [`## Conflitos para resolver\nOutra tarefa mudou os mesmos trechos. Abra cada arquivo, junte as duas intenções e apague os marcadores (<<<<<<<, =======, >>>>>>>):\n${conflitos.map((c) => `- ${c}`).join('\n')}`] : []),
+          ...(correcoes ? [`## Rodada ${rodada}: o que precisa ser corrigido\n${correcoes}`] : []),
+        ].join('\n\n');
+        t.iniciada = true;
+        const feito = await this.comVez(t, 'agente', sinal, (s) => this.executor.executar({
+          tipo: t.tipo, sistema: this.casa.instrucoes(t.agente), prompt, esquema: this.casa.esquemaTarefa,
+          projeto: pasta(), acesso: 'edicao', web: false, sinal: s, ...anotar,
+          ...(t.reforco && { opcoes: this.executor.roteador.opcoes('arquitetura') }),
+          conferir: (d) => this.casa.conferirTarefa(t, d),
+          aoAlterar: (a) => { if (!t.arquivos.includes(a)) { t.arquivos.push(a); this.casa.mudou(); } },
+          aoTentar: (o: OpcaoModelo, modelo: string) => { t.modelo = modelo; t.familia = o.familia; t.provedor = o.provedor; this.casa.mudou(); },
+        }));
+        t.tentativas.push({ modelo: feito.modelo, inicio: feito.inicio, fim: new Date().toISOString(), desfecho: feito.dados.status === 'concluida' ? `rodada ${rodada} entregue` : 'parou e pediu ajuda' });
+        await salvar(`${t.id}: ${t.titulo}${rodada > 1 ? ` (rodada ${rodada})` : ''}`);
+        this.casa.exigirCofre?.(t, feito.dados);
+        return feito.dados;
+      },
+
+      verificar: async (sinal) => {
+        if (emGit()) await salvar(`${t.id}: ajustes`);
+        if (erroAoSalvar) return [{ id: 'juncao', nome: 'Juntar com o plano', ok: false, codigo: null, duracaoMs: 0, saida: erroAoSalvar }];
+        if (emGit() && this.casa.travas().some((x) => x.aceita) && DESLIGA_TRAVA.test((await this.git.diferenca({ plano: t.plano!, tarefa: t.id })).texto)) {
+          return [{ id: 'travas', nome: 'Travas do projeto', ok: false, codigo: null, duracaoMs: 0, saida: 'A mudança inclui um comentário ast-grep-ignore, que desliga uma trava. Remova o comentário e corrija o código que a trava acusa.' }];
+        }
+        return this.verificarPasta(pasta(), sinal, t.arquivos, emGit(), t);
+      },
+
+      testar: (sinal) => this.testarNaTela(t, pasta(), sinal, emGit()),
+
+      revisar: async (sinal) => {
+        const [codigo, olhar] = await Promise.all([revisarCodigo(sinal), this.olharVisual(t, pasta(), sinal)]);
+        const junto = juntarPareceres(codigo, typeof olhar === 'string' ? null : olhar);
+        return junto && typeof olhar === 'string' ? { ...junto, semVisual: olhar } : junto;
       },
 
       integrar: async () => {
@@ -275,7 +289,7 @@ export class Oficina {
     if (!lista.length) return travas ? [travas] : [];
     for (;;) {
       try {
-        const verificar = (s: AbortSignal) => rodarVerificacoes(lista, pasta, s, undefined, this.pastaCache);
+        const verificar = (s: AbortSignal) => rodarVerificacoes(lista, pasta, s, undefined, this.pastaCache, (rede) => this.casa.abrirSessao?.(rede, t?.id) ?? Promise.resolve(undefined));
         const r = await (t ? this.comVez(t, 'verificacao', sinal, verificar) : this.recursos.usar('verificacao', sinal, verificar));
         if (isolada) await this.git.limparSobras(pasta);
         return travas ? [travas, ...r] : r;
@@ -334,17 +348,65 @@ export class Oficina {
     const c = this.casa.config();
     return c.testarNaTela && !!this.casa.abrirPagina && mudou.some((a) => DE_TELA.test(a) && !DE_TESTE.test(a)) && (!!c.comandoServidor.trim() || !!descobrirServidor(pasta));
   }
-  private async rodarRoteiros(lista: Roteiro[], url: string, sinal: AbortSignal, guardar: (titulo: string, png: Uint8Array) => string, tarefa = ''): Promise<ResultadoRoteiro[]> {
+  private async rodarRoteiros(lista: Roteiro[], url: string, sinal: AbortSignal, guardar: (titulo: string, png: Uint8Array) => string, tarefa = '', comVistas: (id: string) => boolean = () => false): Promise<ResultadoRoteiro[]> {
     const resultados: ResultadoRoteiro[] = [];
     try {
       for (const r of lista) {
         sinal.throwIfAborted();
         const pagina = this.mostrando(await this.casa.abrirPagina!(url), r.titulo, tarefa);
-        try { resultados.push(await rodarRoteiro(r, pagina, sinal, (nome, png) => guardar(`${r.titulo}: ${nome}`, png))); } finally { await pagina.fechar(); }
+        try {
+          const feito = await rodarRoteiro(r, pagina, sinal, (nome, png) => guardar(`${r.titulo}: ${nome}`, png));
+          if (feito.ok && comVistas(r.id)) feito.vistas = await this.vistas(pagina, r.titulo, guardar);
+          resultados.push(feito);
+        } finally { await pagina.fechar(); }
       }
     } finally { this.casa.aoVivo?.(tarefa, '', ''); }
     sinal.throwIfAborted();
     return resultados;
+  }
+  /** A tela como ela terminou, nas duas larguras. Uma foto que falha não reprova nada. */
+  private async vistas(pagina: Pagina, titulo: string, guardar: (titulo: string, png: Uint8Array) => string): Promise<string[]> {
+    const ids: string[] = [];
+    for (const [qual, [largura, altura]] of Object.entries(LARGURAS)) {
+      try {
+        await pagina.tamanho(largura, altura);
+        await new Promise((r) => setTimeout(r, 350)); // transições de layout
+        ids.push(guardar(`${titulo}: ${qual}`, await pagina.foto()));
+      } catch { /* segue com as outras */ }
+    }
+    return ids;
+  }
+  /** Outro modelo olha as fotos. Um texto quando não deu para avaliar, null quando não se aplica. */
+  private async olharVisual(t: Tarefa, pasta: string, sinal: AbortSignal): Promise<Parecer | string | null> {
+    if (t.tipo !== 'interface' || !this.casa.lerFoto) return null;
+    if (!this.casa.config().testarNaTela) return 'o teste na tela está desligado';
+    const fotos = (t.ciclo?.roteiros ?? []).filter((r) => r.ok).flatMap((r) => r.vistas ?? []).slice(0, 8).flatMap((id) => this.casa.lerFoto!(id) ?? []);
+    if (!fotos.length) return 'não consegui fotografar a tela';
+    // Quem fez não julga o próprio gosto: primeiro outra família, depois outro modelo.
+    const livres = this.executor.roteador.opcoes('interface');
+    const distancia = (o: OpcaoModelo) => (o.familia !== t.familia ? 0 : t.modelo !== (this.executor.roteador.versoes[o.modelo] ?? o.modelo) ? 1 : 2);
+    const opcoes = [...livres].sort((a, b) => distancia(a) - distancia(b));
+    // A IA só lê dentro da pasta em que trabalha. .jonathan não entra no commit da tarefa.
+    const olhar = join(pasta, '.jonathan', 'olhar');
+    try {
+      mkdirSync(olhar, { recursive: true });
+      const nomes = fotos.map((png, i) => { const n = `tela-${i + 1}.png`; writeFileSync(join(olhar, n), png); return `.jonathan/olhar/${n}`; });
+      const feito = await this.comVez(t, 'agente', sinal, (s) => this.executor.executar({
+        tipo: 'interface', opcoes, sistema: 'Você é diretor de arte: exigente, concreto e justo.', esquema: ESQUEMA_OLHAR, prompt: promptOlhar(t, nomes, existsSync(join(pasta, 'DESIGN.md'))),
+        projeto: pasta, acesso: 'leitura', web: false, sinal: s, conferir: conferirOlhar,
+        aoAgir: (a) => this.casa.registrar(t.id, { ...a, de: 'diretor-de-arte' }), aoFalhar: (x) => { t.tentativas.push(x); },
+      }));
+      const p = feito.dados as Parecer;
+      if (p.aprovado) return p;
+      // Gosto não pode prender o trabalho para sempre: depois de duas devoluções, segue com a nota à mostra.
+      const gastas = (t.ciclo?.rodada ?? 1) - (t.baseVisual ?? 0);
+      if ((t.recusasVisuais ?? 0) >= 2 || gastas >= this.casa.config().maxRodadas) return { ...p, aprovado: true, visualFraco: true, problemas: p.problemas.map((x) => ({ ...x, gravidade: 'baixa' as const })) };
+      t.recusasVisuais = (t.recusasVisuais ?? 0) + 1;
+      return p;
+    } catch (e) {
+      if (sinal.aborted || (e instanceof SemModelo && e.liberaEm)) throw e;
+      return 'o avaliador não respondeu';
+    } finally { rmSync(olhar, { recursive: true, force: true }); }
   }
   /** A mesma página, que avisa a tela depois de cada ação. Uma foto que falha não pode reprovar o teste. */
   private mostrando(p: Pagina, titulo: string, tarefa: string): Pagina {
@@ -361,7 +423,7 @@ export class Oficina {
   /** Sobe o projeto, empresta o endereço e garante que ele desça. Um aperto de memória só adia. */
   private async comServidor<T>(pasta: string, isolada: boolean, sinal: AbortSignal, t: Tarefa | undefined, fazer: (url: string, s: AbortSignal) => Promise<T>): Promise<T> {
     const usar = async (s: AbortSignal) => {
-      const servidor = await subirServidor(pasta, this.casa.config().comandoServidor.trim(), s, { pastaCache: this.pastaCache });
+      const servidor = await subirServidor(pasta, this.casa.config().comandoServidor.trim(), s, { pastaCache: this.pastaCache, abrirSessao: (rede) => this.casa.abrirSessao?.(rede, t?.id) ?? Promise.resolve(undefined) });
       try { return await fazer(servidor.url, s); } finally {
         await servidor.parar();
         // O que o servidor gravou durante o teste não é trabalho do agente.
@@ -407,7 +469,11 @@ export class Oficina {
         let obsoletos = primeiro.obsoletos.filter((o) => guardados.some((g) => g.id === o.id));
         // O que reprovou o código antes roda de novo como estava: sumir ou afrouxar não conta como correção.
         let roteiros = juntar(reprovados, juntar(primeiro.roteiros, guardados)).filter((r) => !obsoletos.some((o) => o.id === r.id));
-        let resultados = await this.rodarRoteiros(roteiros, url, s, foto, t.id);
+        // O visual é julgado pelo que esta tarefa mudou. Sem roteiro novo, um ou dois dos antigos mostram a tela.
+        const antigo = (id: string) => guardados.some((g) => g.id === id);
+        const soAntigos = roteiros.every((r) => antigo(r.id)) ? roteiros.slice(0, 2).map((r) => r.id) : [];
+        const comVistas = (id: string) => t.tipo === 'interface' && (!antigo(id) || soAntigos.includes(id));
+        let resultados = await this.rodarRoteiros(roteiros, url, s, foto, t.id, comVistas);
         const falhas = resultados.filter((r) => !r.ok);
         if (falhas.length) {
           // O erro pode ser do roteiro, e não do app: uma chance de corrigi-lo antes de culpar o código.
@@ -415,7 +481,7 @@ export class Oficina {
           obsoletos = [...obsoletos, ...ajuste.obsoletos.filter((o) => guardados.some((g) => g.id === o.id) && !obsoletos.some((x) => x.id === o.id))];
           const refazer = ajuste.roteiros.filter((a) => falhas.some((f) => f.id === a.id) || !roteiros.some((n) => n.id === a.id));
           if (refazer.length) {
-            const outra = await this.rodarRoteiros(refazer, url, s, foto, t.id);
+            const outra = await this.rodarRoteiros(refazer, url, s, foto, t.id, comVistas);
             resultados = [...resultados.filter((r) => !outra.some((o) => o.id === r.id)), ...outra];
             roteiros = juntar(refazer, roteiros);
           }

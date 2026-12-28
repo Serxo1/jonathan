@@ -1,4 +1,5 @@
 // Sobe a cópia de trabalho de uma tarefa em localhost, para o navegador isolado testar.
+import type { AbrirSessao } from './ponte.ts';
 import { execFile, spawn } from 'node:child_process';
 import { constants, existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { open, realpath, stat } from 'node:fs/promises';
@@ -199,11 +200,18 @@ const responde = (url: string, limiteMs: number, sinal: AbortSignal) => new Prom
 
 const finais = (texto: string) => texto.trim().split('\n').slice(-20).join('\n') || '(sem saída)';
 
-async function subirComando(pasta: string, comando: string, sinal: AbortSignal, limiteMs: number, pastaCache?: string): Promise<ServidorNoAr> {
+async function subirComando(pasta: string, comando: string, sinal: AbortSignal, limiteMs: number, pastaCache?: string, abrirSessao?: AbrirSessao): Promise<ServidorNoAr> {
   const porta = await portaLivre();
   if (sinal.aborted) throw new Error('Cancelado.');
   const completo = completar(comando, pasta, porta);
-  const { programa, args, cwd, env, temp } = isolar(pasta, ['-c', VIGIA, 'jonathan', completo], false, pastaCache);
+  const sessao = await abrirSessao?.(false);
+  let isolado: ReturnType<typeof isolar>;
+  try {
+    if (sinal.aborted) throw new Error('Cancelado.');
+    isolado = isolar(pasta, ['-c', VIGIA, 'jonathan', completo], false, pastaCache, !!sessao);
+    if (sessao) Object.assign(isolado.env, sessao.instalar(isolado.temp));
+  } catch (e) { sessao?.fechar(); throw e; }
+  const { programa, args, cwd, env, temp } = isolado;
   const filho = spawn(programa, args, {
     cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
     env: {
@@ -212,17 +220,20 @@ async function subirComando(pasta: string, comando: string, sinal: AbortSignal, 
     },
   });
 
+  sessao?.dono(filho.pid);
+
   let bruto = '';
   const receber = (parte: string) => { bruto = (bruto + parte).slice(-4 * MAX_SAIDA); };
   filho.stdout!.setEncoding('utf8').on('data', receber);
   filho.stderr!.setEncoding('utf8').on('data', receber);
-  const saida = () => stripVTControlCharacters(bruto).replace(/\r\n?/g, '\n').slice(-MAX_SAIDA);
+  const saida = () => [stripVTControlCharacters(bruto).replace(/\r\n?/g, '\n').slice(-MAX_SAIDA), fim ? dica : sessao?.dica()].filter(Boolean).join('\n');
 
   const sinalizar = (s: NodeJS.Signals | 0) => {
     if (filho.pid === undefined) return false;
     try { process.kill(-filho.pid, s); return true; } catch { return false; }
   };
   const matar = () => { sinalizar('SIGKILL'); };
+  let dica = '';
   let fim: { codigo: number | null; falha?: string } | undefined;
   const acabou = new Promise<void>((resolver) => {
     const terminar = (codigo: number | null, falha?: string) => {
@@ -234,6 +245,8 @@ async function subirComando(pasta: string, comando: string, sinal: AbortSignal, 
       sinal.removeEventListener('abort', parar);
       // Quem escapou do grupo não pode segurar a saída aberta.
       setTimeout(() => { for (const cano of filho.stdio) cano?.destroy(); }, 500).unref();
+      dica = sessao?.dica() ?? '';
+      sessao?.fechar();
       try { rmSync(temp, { recursive: true, force: true }); } catch { /* o sistema limpa depois */ }
       resolver();
     };
@@ -262,8 +275,8 @@ async function subirComando(pasta: string, comando: string, sinal: AbortSignal, 
   const inicio = Date.now();
   const falhar = async (mensagem: string): Promise<never> => {
     await parar();
-    const dica = !existsSync(join(cwd, 'node_modules')) && existsSync(join(cwd, 'package.json')) ? '\nAs dependências não estão instaladas nesta pasta.' : '';
-    throw new Error(`${mensagem}${dica}\nComando: ${completo}\nÚltimas linhas:\n${finais(saida())}`);
+    const falta = !existsSync(join(cwd, 'node_modules')) && existsSync(join(cwd, 'package.json')) ? '\nAs dependências não estão instaladas nesta pasta.' : '';
+    throw new Error(`${mensagem}${falta}\nComando: ${completo}\nÚltimas linhas:\n${finais(saida())}`);
   };
   try {
     for (;;) {
@@ -388,7 +401,7 @@ async function subirEstatico(pasta: string, sinal: AbortSignal): Promise<Servido
 
 // ---------- entrada ----------
 
-export async function subirServidor(pasta: string, comando: string, sinal: AbortSignal, opcoes: { pastaCache?: string; limiteMs?: number } = {}): Promise<ServidorNoAr> {
+export async function subirServidor(pasta: string, comando: string, sinal: AbortSignal, opcoes: { pastaCache?: string; limiteMs?: number; abrirSessao?: AbrirSessao } = {}): Promise<ServidorNoAr> {
   if (!statSync(pasta, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`A pasta não existe: ${pasta}`);
   let escolhido = comando.trim();
   if (!escolhido) {
@@ -398,5 +411,5 @@ export async function subirServidor(pasta: string, comando: string, sinal: Abort
     escolhido = achado.comando;
   }
   if (escolhido.length > 1000 || escolhido.includes('\0')) throw new Error('O comando do servidor é inválido.');
-  return subirComando(pasta, escolhido, sinal, opcoes.limiteMs ?? 60_000, opcoes.pastaCache);
+  return subirComando(pasta, escolhido, sinal, opcoes.limiteMs ?? 60_000, opcoes.pastaCache, opcoes.abrirSessao);
 }

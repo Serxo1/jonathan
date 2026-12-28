@@ -1,12 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, safeStorage, session, shell } from 'electron';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, join, parse } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { METODOS, type Api } from '../core/api.ts';
+import { acharChave } from '../core/chaves.ts';
+import { Cofre } from '../core/cofre.ts';
 import { Executor } from '../core/executor.ts';
 import { gravar, lerJson } from '../core/loja.ts';
 import { cotasDoAgy, Roteador, TABELA_PADRAO } from '../core/modelos.ts';
@@ -15,11 +17,13 @@ import { Motor } from '../core/motor.ts';
 import { acharComando, encerrarTodos } from '../core/processo.ts';
 import { agy, ambienteAgy } from '../core/provedores/agy.ts';
 import { ambienteClaude, claude } from '../core/provedores/claude.ts';
+import { Ponte } from '../core/ponte.ts';
 import { Recursos } from '../core/recursos.ts';
 import { Setup } from '../core/setup.ts';
 import { TIPOS_TAREFA, type EstadoProvedor, type Ritmo, type TabelaModelos, type Workspace } from '../core/tipos.ts';
 import { listarMaquinas } from '../core/maquinas.ts';
-import { encerrarServidores } from '../core/servidor.ts';
+import { LARGURAS } from '../core/visual.ts';
+import { encerrarServidores, subirServidor } from '../core/servidor.ts';
 import { encerrarVerificacoes } from '../core/verificacoes.ts';
 import { Artefatos } from '../core/artefatos.ts';
 import { abrirPagina } from './navegador.ts';
@@ -28,7 +32,10 @@ import { registrarEsquema, servirArtefatos } from './protocolo.ts';
 const rodar = promisify(execFile);
 // O LangGraph envia o estado para fora se estas variáveis estiverem ligadas no ambiente da pessoa.
 for (const v of Object.keys(process.env)) if (/^(LANGSMITH|LANGCHAIN)_/.test(v)) delete process.env[v];
-if (process.env.JONATHAN_DADOS) app.setPath('userData', process.env.JONATHAN_DADOS); // usado nos testes
+if (process.env.JONATHAN_DADOS) { // usado nos testes: outros dados e nada das Chaves da pessoa
+  app.setPath('userData', process.env.JONATHAN_DADOS);
+  app.commandLine.appendSwitch('use-mock-keychain');
+}
 registrarEsquema(); // antes de o app ficar pronto
 if (!app.requestSingleInstanceLock()) app.quit(); // dois apps no mesmo workspace se atropelariam
 
@@ -51,13 +58,42 @@ const pessoais = new Memorias(dados('memoria'), 'pessoal', new Proxy(preferencia
 }));
 // Um só controle para o app inteiro: projetos diferentes disputam o mesmo computador.
 const recursos = new Recursos({ ritmo: preferencias.ritmo, avisar: () => { for (const m of motores.values()) m.mudou(false); } });
-const setup = new Setup(executor, dados('setup.json'), dados('vazio'), (s) => janela?.webContents.send('setup', s));
+const cofre = new Cofre(dados('cofre.json'), {
+  disponivel: () => safeStorage.isAsyncEncryptionAvailable(),
+  cifrar: (t) => safeStorage.encryptStringAsync(t),
+  decifrar: async (d) => (await safeStorage.decryptStringAsync(Buffer.from(d))).result,
+}, () => janela?.webContents.send('cofre', cofre.estado()));
+const ponte = new Ponte(cofre, dados('ponte'));
+/** Uma chave que ainda não está no cofre iria para a IA e ficaria gravada na conversa. */
+async function semChaves(t: string, assim?: unknown, soConhecidas = false): Promise<string> {
+  const limpo = await cofre.limpar(t);
+  if (assim !== true && acharChave(limpo, soConhecidas)) throw new Error('Isto parece ter uma chave ou senha. Guarde em Ajustes, Cofre, e cite só o nome dela.');
+  return limpo;
+}
+const setup = new Setup(executor, dados('setup.json'), dados('vazio'), (s) => janela?.webContents.send('setup', s), fotografar);
+
+/** Abre uma página solta no navegador isolado e devolve como ela fica no computador e no celular. */
+async function fotografar(html: string, sinal: AbortSignal) {
+  const pasta = mkdtempSync(join(tmpdir(), 'jonathan-prova-'));
+  let servidor: Awaited<ReturnType<typeof subirServidor>> | undefined;
+  try {
+    writeFileSync(join(pasta, 'index.html'), html);
+    servidor = await subirServidor(pasta, '', sinal);
+    const foto = async ([largura, altura]: readonly [number, number]) => {
+      const pagina = await abrirPagina(servidor!.url);
+      try { await pagina.tamanho(largura, altura); await pagina.abrir('/'); await new Promise((r) => setTimeout(r, 700)); return await pagina.foto(); } finally { await pagina.fechar(); }
+    };
+    return { computador: await foto(LARGURAS.computador), celular: await foto(LARGURAS.celular) };
+  } finally { await servidor?.parar(); rmSync(pasta, { recursive: true, force: true }); }
+}
 
 /** Lê a tabela editável. Um arquivo inválido não derruba o app: vale a tabela padrão. */
 function carregarTabela() {
   if (!existsSync(dados('modelos.json'))) gravar(dados('modelos.json'), JSON.stringify(TABELA_PADRAO, null, 2));
   try {
     const t = lerJson<TabelaModelos>(dados('modelos.json'));
+    // Tabela de antes de o visual ter linha própria: ganha a padrão e mantém todo o resto.
+    if (t && typeof t === 'object' && !Array.isArray(t.interface)) { t.interface = TABELA_PADRAO.interface; gravar(dados('modelos.json'), JSON.stringify(t, null, 2)); }
     const valida = TIPOS_TAREFA.every((tipo) => Array.isArray(t?.[tipo]) && t[tipo].length > 0 &&
       t[tipo].every((o) => (o.provedor === 'claude' || o.provedor === 'agy') && typeof o.modelo === 'string' && !o.modelo.startsWith('-') && !!o.cota && !!o.familia));
     if (t && valida) roteador.tabela = t;
@@ -113,7 +149,7 @@ function motor(id: unknown): Motor {
   if (!w) throw new Error('Workspace não encontrado.');
   let m = motores.get(w.id);
   if (!m) {
-    m = new Motor(w, { executor, recursos, equipeInicial: EQUIPE, dados: app.getPath('userData'), pessoais, avisar: (r) => janela?.webContents.send('mudou', r), abrirPagina, aoVivo, notificar });
+    m = new Motor(w, { executor, recursos, equipeInicial: EQUIPE, dados: app.getPath('userData'), pessoais, avisar: (r) => janela?.webContents.send('mudou', r), abrirPagina, aoVivo, notificar, cofre, ponte });
     motores.set(w.id, m);
   }
   return m;
@@ -156,15 +192,23 @@ const api: { [K in keyof Api]: (...args: unknown[]) => unknown } = {
   },
   abrir: async (id) => { const m = motor(id); await m.pronto; return m.retrato(); },
   // A leitura de cota corre em paralelo: esperar por ela deixaria a tela sem resposta.
-  async conversar(id, t, anexos, para) {
+  async conversar(id, t, anexos, para, assim) {
     preparar();
     const m = motor(id);
-    await m.conversar(texto(t), 'usuario', Array.isArray(anexos) ? anexos.slice(0, 20).map((a) => texto(a, 300)) : [], para === 'arquiteto' || para === 'facilitador' ? para : undefined);
+    await m.conversar(await semChaves(texto(t), assim), 'usuario', Array.isArray(anexos) ? anexos.slice(0, 20).map((a) => texto(a, 300)) : [], para === 'arquiteto' || para === 'facilitador' ? para : undefined);
     void m.talvezProporEquipe().catch(() => { /* a equipe inicial dá conta */ });
   },
-  anexar(id, nome, bytes) {
+  async anexar(id, nome, bytes, assim) {
     if (!(bytes instanceof Uint8Array)) throw new Error('Arquivo inválido.');
-    return motor(id).anexar(texto(nome, 300), bytes);
+    const n = texto(nome, 300);
+    if (/\.(txt|md|csv|json|log)$/i.test(n)) {
+      // latin1 guarda cada byte no lugar: um arquivo em outra codificação sai igual a como entrou.
+      const cru = Buffer.from(bytes).toString('latin1');
+      if (assim !== true) await semChaves(Buffer.from(bytes).toString('utf8'));
+      const limpo = await cofre.limpar(cru);
+      if (limpo !== cru) bytes = new Uint8Array(Buffer.from(limpo, 'latin1'));
+    }
+    return motor(id).anexar(n, bytes as Uint8Array);
   },
   novaConversa: (id) => motor(id).novaConversa(),
   async abrirPasta(id, editor) {
@@ -190,11 +234,24 @@ const api: { [K in keyof Api]: (...args: unknown[]) => unknown } = {
   instalarSkill: (id, s) => motor(id).instalarSkill(texto(s)),
   removerSkill: (id, nome) => motor(id).removerSkill(texto(nome)),
   pausar: (id, p) => motor(id).pausar(p === true),
-  tentarDeNovo: (id, t, o) => { preparar(); motor(id).tentarDeNovo(texto(t), texto(o)); },
+  tentarDeNovo: async (id, t, o, assim) => { preparar(); const limpo = await semChaves(texto(o), assim); motor(id).tentarDeNovo(texto(t), limpo); },
   aceitarAssim: (id, t) => motor(id).aceitarAssim(texto(t)),
   cancelar: (id, t) => motor(id).cancelar(texto(t)),
   iniciarGit: (id) => motor(id).iniciarGit(),
-  configurar: (id, c) => motor(id).configurar(c),
+  async configurar(id, c: any) {
+    if (typeof c?.comandoServidor === 'string') await semChaves(c.comandoServidor, false, true); // JWT_SECRET=teste em um comando é comum e inofensivo
+    for (const v of Array.isArray(c?.verificacoes) ? c.verificacoes : []) await semChaves(String(v?.comando ?? ''), false, true);
+    motor(id).configurar(c);
+  },
+  cofre: () => { cofre.destrancar(); return cofre.estado(); },
+  async guardarSegredo(d: any, id) {
+    if (!d || typeof d !== 'object') throw new Error('Dados inválidos.');
+    await cofre.guardar(d, id === undefined ? undefined : texto(id, 100));
+    for (const m of motores.values()) m.verCofre();
+  },
+  removerSegredo: (id) => cofre.remover(texto(id, 100)),
+  recusarPedido: (id, p) => motor(id).recusarPedido(texto(p, 100)),
+  reabrirPedido: (id, p) => motor(id).reabrirPedido(texto(p, 100)),
   sugerirVerificacoes: (id) => motor(id).sugerirVerificacoes(),
   verDiferenca: (id, alvo) => motor(id).verDiferenca(alvoDaDiferenca(alvo)),
   entregarPlano: (id, p, como) => motor(id).entregarPlano(texto(p), como === 'pr' ? 'pr' : 'juntar'),
@@ -232,6 +289,12 @@ const api: { [K in keyof Api]: (...args: unknown[]) => unknown } = {
   },
   avaliarModelos: (comTeste) => { preparar(); return semRetorno(setup.avaliar(comTeste === true)); },
   pararAvaliacao: () => setup.parar(),
+  provaVisual(modelo, qual) {
+    const m = texto(modelo, 200);
+    if (!setup.estado.avaliacoes.some((a) => `${a.provedor}/${a.modelo}` === m && a.visual)) return null;
+    const arquivo = setup.fotoDaProva(m, qual === 'celular' ? 'celular' : 'computador');
+    return existsSync(arquivo) ? `data:image/png;base64,${readFileSync(arquivo).toString('base64')}` : null;
+  },
   aplicarProposta() {
     const { proposta } = setup.estado;
     if (!proposta) throw new Error('Não há proposta para aplicar.');
@@ -312,4 +375,6 @@ app.on('will-quit', () => {
   encerrarVerificacoes();
   encerrarServidores();
   encerrarTodos();
+  ponte.fechar();
+  cofre.fechar();
 });

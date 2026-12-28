@@ -61,6 +61,21 @@ Os agentes também criam páginas, documentos e diagramas. Tudo fica em **Artefa
 
 Em Ajustes você escolhe os comandos (testes, tipos, build) que rodam em toda tarefa. Sozinho, o app usa os que o projeto já tem. Eles rodam isolados pelo sandbox do macOS, sem internet, salvo se você permitir. Assim, as tentativas dos agentes não gastam minutos do GitHub Actions, e cada plano vira um PR só. O resultado vai no PR e no status `jonathan/verificacoes` do commit.
 
+## Uma equipe para cada projeto
+
+Junto com o plano, o arquiteto monta a equipe daquele projeto conforme a stack: frontend, backend, banco de dados, celular, publicação ou um domínio próprio. Cada especialista parte de um guia que vem com o app e recebe o que é específico do projeto. Projeto com telas sempre tem alguém de frontend.
+
+O visual também é conferido: o app fotografa a tela no computador e no celular, e um modelo de outra família dá uma nota. Abaixo de 7, a tarefa volta com a crítica, no máximo duas vezes. Em Ajustes, Modelos e cota, a avaliação dos seus modelos inclui uma prova em que todos desenham a mesma tela e os juízes avaliam sem saber de quem é.
+
+## Cofre de chaves e senhas
+
+Quando um agente precisa de uma chave de API, ele pede na conversa, com um link para o cofre. Você cola o valor uma vez, e ele não aparece mais. A tarefa espera e volta a andar sozinha.
+
+- **O que os agentes sabem:** só o nome da chave. O programa em teste recebe um código provisório, e o app o troca pela chave real apenas no pedido HTTPS ao site que você autorizou. Se o site devolver a chave na resposta, o app a esconde.
+- **Onde fica:** cifrada neste Mac, com a proteção das Chaves do macOS. A cada versão nova do app, o macOS pode pedir a sua senha para liberar o acesso.
+- **O que ele não impede:** os programas dos agentes podem fazer tudo o que a chave permite, também nos testes automáticos. Use uma chave de teste ou com permissão limitada.
+- **Ainda não funciona com:** senhas de banco de dados, chaves privadas, WebSocket, programas em Go e Node anterior ao 24.5 (ou 22.21).
+
 ## Suas máquinas
 
 Se você usa [Tailscale](https://tailscale.com), as suas outras máquinas aparecem em Ajustes. Por enquanto o app só as lista e confere se a porta de SSH atende: não entra em nenhuma. Mandar trabalho para elas, como tarefas que pedem GPU, é o próximo passo.

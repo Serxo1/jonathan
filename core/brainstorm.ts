@@ -89,7 +89,7 @@ export function promptEquipe(estado: Estado, agentesAtuais: Agente[], sinais: st
     conversa(estado),
     [
       'Proponha o que este projeto precisa além da equipe atual:',
-      '1. Agentes: no máximo cinco, e só quando um agente genérico não basta (um domínio, uma regra ou um cuidado específico deste projeto). Nenhum é uma resposta boa. Não repita nomes da equipe. As instruções devem valer sozinhas: quem as lê não viu esta conversa. Os agentes leem e editam arquivos, mas não executam comandos.',
+      '1. Agentes: os especialistas por área (frontend, backend, banco de dados, celular, publicação) são criados pelo arquiteto junto com o plano; não os proponha aqui. Sugira só quem cuida de um domínio, uma regra ou um cuidado específico deste projeto, no máximo três. Nenhum é uma resposta boa. Não repita nomes da equipe. As instruções devem valer sozinhas: quem as lê não viu esta conversa. Os agentes leem e editam arquivos, mas não executam comandos.',
       '2. Buscas: até seis termos para procurar skills e servidores MCP em catálogos públicos. Os termos saem deste computador: use apenas nomes genéricos de tecnologias e tarefas.',
     ].join('\n'),
     AVISO,

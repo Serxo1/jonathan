@@ -42,8 +42,10 @@ export function useVisto(r?: Retrato) {
 export function dosAjustes(r: Retrato, sistema: Sistema | null): Partial<Record<Aba, Sinal>> {
   const notas = r.memorias.filter((m) => !m.aceita).length + r.travas.filter((t) => !t.aceita).length;
   const fase = sistema?.setup.fase;
+  const chaves = (r.estado.pedidosCofre ?? []).filter((p) => p.estado === 'aberto').length;
   return {
     ...(r.equipePensando && { equipe: { cor: 'rodando', texto: 'Procurando agentes e skills' } as const }),
+    ...(chaves && { cofre: { cor: 'pendente', texto: chaves === 1 ? 'Falta 1 chave' : `Faltam ${chaves} chaves` } as const }),
     ...(notas && { memoria: { cor: 'pendente', texto: notas === 1 ? '1 anotação espera seu ok' : `${notas} anotações esperam seu ok` } as const }),
     ...((fase === 'descobrindo' || fase === 'pesquisando' || fase === 'testando') && { modelos: { cor: 'rodando', texto: 'Avaliando os modelos' } as const }),
   };

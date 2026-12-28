@@ -1,10 +1,12 @@
 // Descobre os modelos disponíveis, pesquisa sobre eles, testa na prática e monta uma proposta de tabela.
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Executor } from './executor.ts';
 import { gravar, lerJson } from './loja.ts';
+import { TABELA_PADRAO } from './modelos.ts';
+import { provarVisual, type Fotos } from './visual.ts';
 import { ErroProvedor } from './processo.ts';
 import { ambienteAgy } from './provedores/agy.ts';
 import {
@@ -133,7 +135,7 @@ export async function pesquisarModelos(
     prompt: [
       `Hoje é ${new Date().toISOString().slice(0, 10)}. Avalie estes modelos, usados por assinatura (CLI do Claude Code e do Antigravity):`,
       itens.join('\n'),
-      `Para cada um: nota de 0 a 10 em ${TIPOS_TAREFA.join(', ')} ("simples" é tarefa mecânica e barata); o custo relativo na cota da assinatura, de 1 a 5; um resumo curto e as URLs consultadas.`,
+      `Para cada um: nota de 0 a 10 em ${TIPOS_TAREFA.join(', ')} ("simples" é tarefa mecânica e barata; "interface" é a qualidade visual das telas que o modelo cria, e não só o código delas: procure comparações de design e frontend); o custo relativo na cota da assinatura, de 1 a 5; um resumo curto e as URLs consultadas.`,
     ].join('\n\n'),
     conferir: (d) => conferirPesquisa(d, modelos),
   });
@@ -229,10 +231,10 @@ export async function testarModelos(
 // ---------- tabela ----------
 
 /** Quanto o custo pesa: decisão de arquitetura quase não economiza; tarefa simples economiza muito. */
-const PESO_CUSTO: Record<TipoTarefa, number> = { arquitetura: 0.1, revisao: 0.4, implementacao: 0.7, pesquisa: 0.9, escrita: 1.1, simples: 1.8 };
+const PESO_CUSTO: Record<TipoTarefa, number> = { arquitetura: 0.1, revisao: 0.4, implementacao: 0.7, interface: 0.3, pesquisa: 0.9, escrita: 1.1, simples: 1.8 };
 /** Quanto o teste prático (que é de código e raciocínio) mexe na nota de cada tipo. */
-const PESO_TESTE: Record<TipoTarefa, number> = { arquitetura: 3, revisao: 5, implementacao: 5, pesquisa: 2, escrita: 1, simples: 3 };
-const ESFORCO: Record<TipoTarefa, Esforco> = { arquitetura: 'high', revisao: 'medium', implementacao: 'medium', pesquisa: 'low', escrita: 'low', simples: 'low' };
+const PESO_TESTE: Record<TipoTarefa, number> = { arquitetura: 3, revisao: 5, implementacao: 5, interface: 1, pesquisa: 2, escrita: 1, simples: 3 };
+const ESFORCO: Record<TipoTarefa, Esforco> = { arquitetura: 'high', revisao: 'medium', implementacao: 'medium', interface: 'medium', pesquisa: 'low', escrita: 'low', simples: 'low' };
 const NIVEIS = ['low', 'medium', 'high'];
 
 export function montarTabela(modelos: ModeloDisponivel[], avaliacoes: AvaliacaoModelo[], atual: TabelaModelos): TabelaModelos {
@@ -240,10 +242,12 @@ export function montarTabela(modelos: ModeloDisponivel[], avaliacoes: AvaliacaoM
   const razoes = avaliacoes.flatMap((a) => (a.teste?.total ? [a.teste.acertos / a.teste.total] : []));
   // Quem não pôde ser testado conta como a média, para não ganhar nem perder por falta de cota.
   const media = razoes.reduce((s, r) => s + r, 0) / (razoes.length || 1);
+  const visuais = new Map(avaliacoes.flatMap((a) => (a.visual ? [[`${a.provedor}/${baseDe(a.modelo)}`, a.visual.nota] as const] : [])));
+  const piorVisual = Math.min(10, ...visuais.values());
   const tabela = {} as TabelaModelos;
 
   // implementacao vem antes de revisao, que depende do resultado dela.
-  for (const tipo of ['arquitetura', 'implementacao', 'revisao', 'pesquisa', 'escrita', 'simples'] as const) {
+  for (const tipo of ['arquitetura', 'implementacao', 'interface', 'revisao', 'pesquisa', 'escrita', 'simples'] as const) {
     const nota = (m: ModeloDisponivel) => {
       const a = porChave.get(chaveModelo(m));
       const teste = a?.teste?.total ? a.teste.acertos / a.teste.total - media : 0;
@@ -251,7 +255,12 @@ export function montarTabela(modelos: ModeloDisponivel[], avaliacoes: AvaliacaoM
       // Desempates: esforço adequado à tarefa e, depois, o que a pessoa já usa.
       const distancia = esforco ? Math.abs(NIVEIS.indexOf(esforco) - NIVEIS.indexOf(ESFORCO[tipo])) : 0;
       const emUso = atual[tipo].some((o) => chaveModelo(o) === chaveModelo(m)) ? 0.05 : 0;
-      return (a?.notas[tipo] ?? 5) + teste * PESO_TESTE[tipo] - PESO_CUSTO[tipo] * ((a?.custo ?? 3) - 1) - distancia * 0.1 + emUso;
+      // Ver a tela pronta diz mais do que qualquer texto sobre o modelo. Variantes de esforço herdam a nota da irmã.
+      const visto = tipo === 'interface' ? a?.visual?.nota ?? visuais.get(`${m.provedor}/${baseDe(m.modelo)}`) : undefined;
+      const pesquisada = a?.notas[tipo] ?? 5;
+      // Quem não fez a prova não pode passar à frente de quem fez: ninguém viu uma tela dele.
+      const semProva = tipo === 'interface' && visuais.size ? Math.min(pesquisada, piorVisual) * 0.25 + (piorVisual - 1) * 0.75 : pesquisada;
+      return (visto === undefined ? semProva : pesquisada * 0.25 + visto * 0.75) + teste * PESO_TESTE[tipo] - PESO_CUSTO[tipo] * ((a?.custo ?? 3) - 1) - distancia * 0.1 + emUso;
     };
     const ordenados = [...modelos].sort((a, b) => nota(b) - nota(a) || chaveModelo(a).localeCompare(chaveModelo(b)));
     // Variantes de esforço do mesmo modelo não são um fallback de verdade: só entram se faltar opção.
@@ -305,18 +314,23 @@ function estadoValido(e: any): e is EstadoSetup {
     && Array.isArray(e.modelos) && e.modelos.every((m: any) => opcaoValida(m) && typeof m.nome === 'string')
     && Array.isArray(e.avaliacoes) && e.avaliacoes.every((a: any) => typeof a?.modelo === 'string' && typeof a.resumo === 'string'
       && typeof a.custo === 'number' && Array.isArray(a.fontes) && fontesValidas(a.fontes).length === a.fontes.length
-      && TIPOS_TAREFA.every((t) => typeof a.notas?.[t] === 'number'))
+      && TIPOS_TAREFA.every((t) => typeof a.notas?.[t] === 'number' || (t === 'interface' && a.notas?.[t] === undefined))
+      && (a.visual === undefined || (typeof a.visual?.nota === 'number' && typeof a.visual.comentario === 'string')))
     && (e.proposta === undefined || TIPOS_TAREFA.every((t) => Array.isArray(e.proposta?.[t]) && e.proposta[t].length > 0 && e.proposta[t].every(opcaoValida)));
 }
 
 function carregar(arquivo: string): EstadoSetup {
   try {
     if (!existsSync(arquivo) || statSync(arquivo).size > 1_000_000) return { ...VAZIO };
-    const e = lerJson<unknown>(arquivo);
+    const e = lerJson<any>(arquivo);
+    // Avaliação de antes de o visual contar: continua valendo, só que sem nota de interface.
+    if (e?.proposta && !e.proposta.interface) e.proposta.interface = TABELA_PADRAO.interface;
     if (!estadoValido(e)) return { ...VAZIO };
     return ['parado', 'pronto', 'erro'].includes(e.fase) ? e : { ...e, fase: 'parado', detalhe: 'O app foi fechado no meio da avaliação.' };
   } catch { return { ...VAZIO }; }
 }
+
+const gravarFoto = (caminho: string, png: Uint8Array) => { mkdirSync(dirname(caminho), { recursive: true }); writeFileSync(caminho, png); };
 
 export class Setup {
   estado: EstadoSetup;
@@ -325,8 +339,11 @@ export class Setup {
   private pastaVazia: string;
   private avisar: (s: EstadoSetup) => void;
   private controle: AbortController | null = null;
+  private fotografar?: (html: string, sinal: AbortSignal) => Promise<Fotos>;
 
-  constructor(executor: Executor, arquivo: string, pastaVazia: string, avisar: (s: EstadoSetup) => void) {
+  /** `fotografar` só existe no app: sem navegador não há prova de visual. */
+  constructor(executor: Executor, arquivo: string, pastaVazia: string, avisar: (s: EstadoSetup) => void, fotografar?: (html: string, sinal: AbortSignal) => Promise<Fotos>) {
+    this.fotografar = fotografar;
     this.executor = executor;
     this.arquivo = arquivo;
     this.pastaVazia = pastaVazia;
@@ -335,6 +352,9 @@ export class Setup {
   }
 
   parar() { this.controle?.abort(); }
+
+  /** Onde fica a foto da tela que um modelo fez na prova. */
+  fotoDaProva(modelo: string, qual: 'computador' | 'celular') { return join(dirname(this.arquivo), 'provas-visuais', `${modelo.replace(/[^a-z0-9._-]+/gi, '_')}-${qual}.png`); }
 
   private mudar(parte: Partial<EstadoSetup>) {
     this.estado = { ...this.estado, ...parte };
@@ -365,6 +385,13 @@ export class Setup {
         const testes = await testarModelos(this.executor, modelos, this.pastaVazia, signal,
           (feitos, total) => this.mudar({ detalhe: `Testando na prática: ${feitos} de ${total}.` }));
         this.mudar({ avaliacoes: avaliacoes.map((a) => { const teste = testes.get(chaveModelo(a)); return teste ? { ...a, teste } : a; }) });
+      }
+
+      if (comTeste && this.fotografar) {
+        const vistos = await provarVisual(this.executor, modelos, this.pastaVazia, signal, this.fotografar, (detalhe) => this.mudar({ detalhe }));
+        conferirParada();
+        for (const [k, v] of vistos) for (const qual of ['computador', 'celular'] as const) gravarFoto(this.fotoDaProva(k, qual), v.fotos[qual]);
+        this.mudar({ avaliacoes: this.estado.avaliacoes.map((a) => { const v = vistos.get(chaveModelo(a)); return v ? { ...a, visual: { nota: v.nota, comentario: v.comentario } } : a; }) });
       }
 
       const semTeste = comTeste ? this.estado.avaliacoes.filter((a) => !a.teste).length : 0;

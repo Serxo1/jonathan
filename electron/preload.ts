@@ -12,6 +12,11 @@ const ponte: Record<string, unknown> = {
     ipcRenderer.on('aoVivo', ouvir);
     return () => ipcRenderer.off('aoVivo', ouvir);
   },
+  aoMudarCofre(fn: (c: unknown) => void) {
+    const ouvir = (_: unknown, c: unknown) => fn(c);
+    ipcRenderer.on('cofre', ouvir);
+    return () => ipcRenderer.off('cofre', ouvir);
+  },
   aoMudarSetup(fn: (s: unknown) => void) {
     const ouvir = (_: unknown, s: unknown) => fn(s);
     ipcRenderer.on('setup', ouvir);

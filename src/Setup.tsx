@@ -1,3 +1,6 @@
+import { Grid } from '@astryxdesign/core/Grid';
+import { Card } from '@astryxdesign/core/Card';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { HStack, VStack } from '@astryxdesign/core/Layout';
@@ -22,7 +25,7 @@ const ETAPAS: Partial<Record<EstadoSetup['fase'], string>> = {
 const ESFORCOS = { low: 'baixo', medium: 'médio', high: 'alto' } as const;
 
 /** O bastante para cada cabeçalho caber em uma linha. */
-const LARGURAS: Record<TipoTarefa, number> = { arquitetura: 104, implementacao: 78, revisao: 82, pesquisa: 90, escrita: 76, simples: 80 };
+const LARGURAS: Record<TipoTarefa, number> = { arquitetura: 104, implementacao: 78, interface: 84, revisao: 82, pesquisa: 90, escrita: 76, simples: 80 };
 /** As CLIs põem o esforço no fim do nome: "Gemini Neon (Medium)". */
 function separar(nome: string): { nome: string; esforco?: string } {
   const m = /^(.*\S)\s*\((low|medium|high)\)$/i.exec(nome);
@@ -81,7 +84,7 @@ export function Setup({ sistema, pedir }: { sistema: Sistema | null; pedir: Pedi
         <Text color="secondary">Descobre os modelos das suas assinaturas, pesquisa sobre eles e propõe uma tabela nova. Nada muda sem você aplicar. A pesquisa já usa um pouco da sua cota.</Text>
         <RadioList label="Como avaliar" value={comTeste ? 'teste' : 'pesquisa'} onChange={(v: string | null) => setComTeste(v === 'teste')} isDisabled={rodando}>
           <RadioListItem value="pesquisa" label="Só pesquisar" description="Consulta a web sobre cada modelo." />
-          <RadioListItem value="teste" label="Pesquisar e testar na prática" description="Além da pesquisa, cada modelo responde a perguntas curtas. O teste gasta um pouco da cota em todos os modelos." />
+          <RadioListItem value="teste" label="Pesquisar e testar na prática" description="Além da pesquisa, cada modelo responde a perguntas curtas e desenha a mesma tela, que outros avaliam sem saber de quem é. Gasta cota de todos os modelos." />
         </RadioList>
         {rodando ? (
           <HStack gap={3} vAlign="center" wrap="wrap">
@@ -138,7 +141,9 @@ function Resultados({ avaliacoes, modelos, versoes }: { avaliacoes: AvaliacaoMod
     return { ...a, id: `${a.provedor}/${a.modelo}`, ...separar(versao ? nomeModelo(versao) : m?.nome ?? a.modelo), versao, familia: m?.familia ?? (a.modelo.startsWith('gemini') ? 'gemini' as const : 'claude' as const) };
   });
   type Linha = (typeof linhas)[number];
-  const maiores = Object.fromEntries(TIPOS_TAREFA.map((t) => [t, Math.max(...linhas.map((l) => l.notas[t]))])) as Record<TipoTarefa, number>;
+  /** Em Interface, a nota de quem viu a tela vale mais do que a da pesquisa. */
+  const nota = (l: Linha, t: TipoTarefa) => (t === 'interface' ? l.visual?.nota : undefined) ?? l.notas[t];
+  const maiores = Object.fromEntries(TIPOS_TAREFA.map((t) => [t, Math.max(...linhas.map((l) => nota(l, t) ?? -1))])) as Record<TipoTarefa, number>;
   const modelo = (l: Linha) => (
     <HStack gap={2} vAlign="center">
       <Logo de={l.familia} />
@@ -159,11 +164,12 @@ function Resultados({ avaliacoes, modelos, versoes }: { avaliacoes: AvaliacaoMod
         { key: 'nome', header: 'Modelo', width: proportional(1, { minWidth: 215 }), renderCell: modelo },
         ...TIPOS_TAREFA.map((t) => ({
           key: t, header: t === 'implementacao' ? 'Código' : TIPOS[t], align: 'end' as const, width: pixel(LARGURAS[t]),
-          renderCell: (l: Linha) => <Text hasTabularNumbers weight={linhas.length > 1 && l.notas[t] === maiores[t] ? 'bold' : 'normal'}>{numero(l.notas[t])}</Text>,
+          renderCell: (l: Linha) => <Text hasTabularNumbers weight={linhas.length > 1 && nota(l, t) === maiores[t] ? 'bold' : 'normal'}>{nota(l, t) === undefined ? '–' : numero(nota(l, t)!)}</Text>,
         })),
         { key: 'custo', header: 'Cota', align: 'end', width: pixel(74), renderCell: (l) => <Text hasTabularNumbers>{`${numero(l.custo)} de 5`}</Text> },
         ...(linhas.some((l) => l.teste) ? [{ key: 'teste', header: 'Teste prático', width: pixel(170), renderCell: (l: Linha) => <Text hasTabularNumbers>{l.teste ? `${l.teste.acertos} de ${l.teste.total} em ${l.teste.segundos} s` : 'Sem teste'}</Text> }] : []),
       ]} />
+      <ProvaVisual linhas={linhas.filter((l) => l.visual).sort((a, b) => b.visual!.nota - a.visual!.nota)} />
       <List hasDividers edge="flush" header={<Text type="label">O que a pesquisa achou</Text>}>
         {linhas.map((l) => (
           <ListItem key={l.id} label={modelo(l)} description={
@@ -178,5 +184,32 @@ function Resultados({ avaliacoes, modelos, versoes }: { avaliacoes: AvaliacaoMod
         ))}
       </List>
     </VStack>
+  );
+}
+
+/** As telas da prova, da maior nota para a menor: a pessoa pode discordar dos juízes. */
+function ProvaVisual({ linhas }: { linhas: { id: string; nome: string; visual?: { nota: number; comentario: string } }[] }) {
+  if (!linhas.length) return null;
+  return (
+    <VStack gap={3}>
+      <Text type="label">A mesma tela, feita por cada modelo</Text>
+      <Text type="supporting" color="secondary">O pedido foi a agenda do dia de uma clínica veterinária. Os juízes viram as fotos sem saber de quem eram.</Text>
+      <Grid columns={{ minWidth: 300 }} gap={3}>{linhas.map((l) => <FotoDaProva key={l.id} {...l} />)}</Grid>
+    </VStack>
+  );
+}
+function FotoDaProva({ id, nome, visual }: { id: string; nome: string; visual?: { nota: number; comentario: string } }) {
+  const [qual, setQual] = useState<'computador' | 'celular'>('computador');
+  const [foto, setFoto] = useState<string | null>(null);
+  useEffect(() => { let vale = true; void api.provaVisual(id, qual).then((f) => { if (vale) setFoto(f); }, () => {}); return () => { vale = false; }; }, [id, qual]);
+  return (
+    <Card padding={3}>
+      <VStack gap={2}>
+        <HStack gap={2} vAlign="center" hAlign="between"><Text weight="medium">{nome}</Text><Text hasTabularNumbers weight="semibold">{numero(visual!.nota)}</Text></HStack>
+        {foto ? <img src={foto} alt={`Tela feita por ${nome}, no ${qual}`} style={{ width: '100%', height: 200, objectFit: qual === 'celular' ? 'contain' : 'cover', objectPosition: 'top', borderRadius: 'var(--radius-element)' }} /> : null}
+        <SegmentedControl label="Tamanho" size="sm" value={qual} onChange={(v) => setQual(v === 'celular' ? 'celular' : 'computador')}><SegmentedControlItem value="computador" label="Computador" /><SegmentedControlItem value="celular" label="Celular" /></SegmentedControl>
+        <Text type="supporting" color="secondary">{visual!.comentario}</Text>
+      </VStack>
+    </Card>
   );
 }

@@ -13,6 +13,11 @@ export function useRascunho(chave: string): [string, (v: string) => void] {
   return [valor, (v) => { rascunhos.set(chave, v); setValor(v); }];
 }
 
+/** Chave que a pessoa ia mandar na conversa, a caminho do cofre. Lida uma vez só. */
+let trazida: { valor: string; guardou: (nome: string) => void } | null = null;
+export const levarAoCofre = (valor: string, guardou: (nome: string) => void) => { trazida = { valor, guardou }; };
+export const pegarTrazida = () => { const v = trazida; queueMicrotask(() => { trazida = null; }); return v; };
+
 /** Se a janela tem pelo menos esta largura. */
 export function useLargura(minima: number): boolean {
   const [cabe, setCabe] = useState(() => window.innerWidth >= minima);
@@ -44,7 +49,7 @@ export const api = window.jonathan;
 
 export const FASES = { ideia: 'Ideia', mvp: 'MVP', validado: 'Validado', escala: 'Escala', manutencao: 'Manutenção' } as const;
 export const ABORDAGENS = { padrao_de_mercado: 'Padrão de mercado', servico_gerenciado: 'Serviço gerenciado', construir: 'Construir' } as const;
-export const TIPOS = { arquitetura: 'Arquitetura', implementacao: 'Implementação', revisao: 'Revisão', pesquisa: 'Pesquisa', escrita: 'Escrita', simples: 'Simples' } as const;
+export const TIPOS = { arquitetura: 'Arquitetura', implementacao: 'Implementação', interface: 'Interface', revisao: 'Revisão', pesquisa: 'Pesquisa', escrita: 'Escrita', simples: 'Simples' } as const;
 export const GRUPOS: Record<string, string> = { claude: 'Assinatura Claude', 'agy-gemini': 'Antigravity: Gemini', 'agy-3p': 'Antigravity: Claude' };
 
 export const STATUS: Record<Tarefa['status'], { nome: string; cor: StatusDotVariant }> = {

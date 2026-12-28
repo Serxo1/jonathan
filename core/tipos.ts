@@ -3,7 +3,7 @@
 export type IdProvedor = 'claude' | 'agy';
 export type Familia = 'claude' | 'gemini';
 
-export const TIPOS_TAREFA = ['arquitetura', 'implementacao', 'revisao', 'pesquisa', 'escrita', 'simples'] as const;
+export const TIPOS_TAREFA = ['arquitetura', 'implementacao', 'interface', 'revisao', 'pesquisa', 'escrita', 'simples'] as const;
 export type TipoTarefa = (typeof TIPOS_TAREFA)[number];
 
 /** Um modelo possível para um tipo de tarefa. A ordem na tabela é a ordem de fallback. */
@@ -53,7 +53,7 @@ export interface TarefaPlanejada {
   criterios: string[];
   editaArquivos: boolean;
 }
-export interface Plano { objetivo: string; tarefas: TarefaPlanejada[] }
+export interface Plano { objetivo: string; tarefas: TarefaPlanejada[]; /** Especialistas que nascem quando o plano é aprovado. */ equipe?: AgenteProposto[] }
 
 // ---------- documento vivo de arquitetura ----------
 
@@ -88,6 +88,10 @@ export interface RespostaArquiteto {
   plano: Plano | null;
   /** Documento completo quando algo mudou; senão, null. */
   arquitetura: Arquitetura | null;
+  /** Chaves que faltam no cofre. */
+  segredos: PedidoSegredo[];
+  /** A pessoa abandonou o plano que ainda não tinha começado. */
+  desistiu: boolean;
 }
 
 export interface Mensagem {
@@ -109,6 +113,8 @@ export interface Mensagem {
   anexos?: string[];
   /** O documento de arquitetura foi atualizado nesta resposta. */
   arquiteturaMudou?: boolean;
+  /** Chaves que o arquiteto pediu nesta resposta. */
+  segredos?: string[];
   modelo?: string;
   familia?: Familia;
   provedor?: IdProvedor;
@@ -122,6 +128,8 @@ export interface ResultadoTarefa {
   resumo: string;
   entregas: string[];
   pendencias: string[];
+  /** Chaves que faltam no cofre para continuar. */
+  segredos?: PedidoSegredo[];
 }
 // ---------- ciclo de uma tarefa que altera código ----------
 
@@ -139,7 +147,7 @@ export interface Verificacao {
 export interface ResultadoVerificacao { id: string; nome: string; ok: boolean; codigo: number | null; duracaoMs: number; saida: string; motivo?: 'tempo' | 'cancelado' | 'falha' }
 
 export interface Problema { gravidade: 'alta' | 'media' | 'baixa'; arquivo: string; linha: number | null; descricao: string; correcao: string }
-export interface Parecer { aprovado: boolean; resumo: string; problemas: Problema[]; modelo?: string; familia?: Familia; provedor?: IdProvedor }
+export interface Parecer { aprovado: boolean; resumo: string; problemas: Problema[]; modelo?: string; familia?: Familia; provedor?: IdProvedor; /** Nota de 0 a 10 de quem olhou as fotos. */ visual?: number; /** Seguiu mesmo com o visual abaixo do mínimo: já tinha voltado o bastante. */ visualFraco?: boolean; /** Por que ninguém avaliou o visual desta tela. */ semVisual?: string }
 
 export type Etapa = 'preparar' | 'implementar' | 'verificar' | 'testar' | 'revisar' | 'integrar' | 'pessoa' | 'fim';
 export interface Ciclo {
@@ -224,12 +232,14 @@ export interface AvaliacaoModelo {
   provedor: IdProvedor;
   modelo: string;
   /** 0 a 10 por tipo de tarefa. */
-  notas: Record<TipoTarefa, number>;
+  notas: Partial<Record<TipoTarefa, number>>;
   /** 1 (quase não gasta cota) a 5 (gasta muito). */
   custo: number;
   resumo: string;
   fontes: string[];
   teste?: { acertos: number; total: number; segundos: number };
+  /** Prova de visual: cada modelo faz a mesma tela, e outros a avaliam sem saber de quem é. */
+  visual?: { nota: number; comentario: string };
 }
 export interface EstadoSetup {
   fase: 'parado' | 'descobrindo' | 'pesquisando' | 'testando' | 'pronto' | 'erro';
@@ -289,6 +299,11 @@ export interface Tarefa extends TarefaPlanejada {
   /** Esperando a cota voltar. */
   liberaEm?: number;
   esperas?: number;
+  /** Quantas vezes o visual já devolveu a tarefa, e a rodada em que essa conta começou. */
+  recusasVisuais?: number;
+  baseVisual?: number;
+  /** Nomes que ela espera a pessoa guardar no cofre. */
+  esperaCofre?: string[];
 }
 
 /** Um pedido da pessoa sendo levado até o fim no modo autônomo. */
@@ -298,6 +313,8 @@ export interface Missao {
   /** O plano atual já voltou uma vez com ajustes da crítica. */
   criticado: boolean;
   situacao: 'planejando' | 'executando' | 'terminada' | 'parada';
+  /** Resposta do arquiteto que só segue quando os pedidos ao cofre forem resolvidos. */
+  esperaCofre?: string;
 }
 
 export interface Estado {
@@ -321,6 +338,7 @@ export interface Estado {
   conduz?: 'facilitador';
   resumo?: ResumoProjeto;
   propostaEquipe?: PropostaEquipe;
+  pedidosCofre?: PedidoCofre[];
   /** Assinaturas do que a pessoa aceitou, por arquivo. */
   memoriasAceitas?: Record<string, string>;
   travasAceitas?: Record<string, string>;
@@ -376,6 +394,8 @@ export interface ResultadoRoteiro {
   erros: string[];
   /** Ids de artefatos do tipo imagem. */
   fotos: string[];
+  /** Fotos no computador e no celular, para quem avalia o visual. */
+  vistas?: string[];
   /** Texto do que estava na tela no fim, para a IA continuar dali. */
   tela: string;
 }
@@ -479,3 +499,48 @@ export interface ListaMaquinas { maquinas: Maquina[]; tailscale: 'ativo' | 'desl
 
 /** A página que um agente está usando agora. Não é guardado: cada quadro substitui o anterior. */
 export interface AoVivo { projeto: string; tarefa: string; titulo: string; passo: string; /** data: em JPEG. Ausente quando o teste acabou. */ imagem?: string }
+
+// ---------- cofre ----------
+
+/** O que um agente pede: nunca um valor. */
+export interface PedidoSegredo {
+  /** Nome da variável de ambiente que o código vai ler. */
+  nome: string;
+  servico: string;
+  /** Endereço que recebe a chave, sem https:// (ex.: api.stripe.com). Vazio quando não é um site. */
+  site: string;
+  paraQue: string;
+  /** Onde a pessoa consegue a chave. */
+  onde: string;
+}
+export interface PedidoCofre extends PedidoSegredo {
+  id: string;
+  /** Quem pediu: arquiteto ou o nome do agente. */
+  de: string;
+  em: string;
+  /** Tarefas paradas até ele ser atendido. */
+  tarefas: string[];
+  /** recusado: a pessoa mandou seguir sem; não se pergunta de novo. */
+  estado: 'aberto' | 'recusado';
+}
+
+/** O que a janela sabe de um segredo. O valor nunca sai do processo principal. */
+export interface Segredo {
+  id: string;
+  nome: string;
+  servico: string;
+  /** Únicos endereços que recebem o valor. */
+  sites: string[];
+  /** Ids dos projetos que podem usar. */
+  projetos: 'todos' | string[];
+  /** Cabeçalho próprio do serviço, quando não é um dos conhecidos. */
+  cabecalho?: string;
+  criadoEm: string;
+  usos: number;
+  ultimoUso?: UsoSegredo;
+  /** Não deu para abrir nesta execução do app: aparece em qualquer projeto, para poder ser trocado ou apagado. */
+  fechado?: boolean;
+}
+export interface UsoSegredo { em: string; id: string; nome: string; projeto: string; tarefa?: string; /** Método e site, sem o endereço completo. */ destino: string; ok: boolean }
+export interface NovoSegredo { nome: string; servico: string; sites: string[]; projetos: 'todos' | string[]; cabecalho?: string; valor: string; /** A pessoa leu que é uma chave de produção. */ aceitaProducao?: boolean }
+export interface EstadoCofre { segredos: Segredo[]; usos: UsoSegredo[]; /** Por que o cofre não abre agora. */ problema?: string }

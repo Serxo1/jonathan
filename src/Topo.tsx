@@ -29,6 +29,8 @@ export function situacao(r: Retrato): { cor: StatusDotVariant; texto: string; vi
   if (resgatadas.length) return { cor: 'accent', texto: `Procurando uma saída para ${resgatadas.map((t) => t.id).join(', ')}`, vivo: true };
   if (rodando) return { cor: 'accent', texto: `${contar(rodando, 'agente trabalhando', 'agentes trabalhando')}${r.maquina?.esperando ? `, ${r.maquina.esperando} esperando vaga` : ''}`, vivo: true };
   if (r.equipePensando) return { cor: 'accent', texto: 'Montando a equipe', vivo: true };
+  const chave = r.estado.pedidosCofre?.find((p) => p.estado === 'aberto');
+  if (chave) return { cor: 'warning', texto: `Falta a chave: ${chave.servico}` };
   if (travadas) return { cor: 'warning', texto: contar(travadas, 'tarefa precisa de você', 'tarefas precisam de você') };
   if (missao?.situacao === 'parada') return { cor: 'warning', texto: 'Esperando você' };
   if (planos?.some((p) => p.estado === 'pronto')) return { cor: 'warning', texto: 'Plano pronto para entregar' };

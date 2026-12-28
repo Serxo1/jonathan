@@ -12,7 +12,7 @@ import { Markdown } from '@astryxdesign/core/Markdown';
 import { ProgressBar } from '@astryxdesign/core/ProgressBar';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { Heading, Text } from '@astryxdesign/core/Text';
-import { PuzzlePieceIcon } from '@heroicons/react/24/outline';
+import { PuzzlePieceIcon, UsersIcon } from '@heroicons/react/24/outline';
 import { useRef, useState } from 'react';
 import type { McpEncontrado, Retrato, SkillEncontrada } from '../core/tipos.ts';
 import type { Pedir, Sistema } from './App.tsx';
@@ -31,13 +31,16 @@ export function Equipe({ parte, retrato, sistema, pedir, atualizar }: { parte: '
           <VStack gap={5}>
             {sistema?.provedores.filter((p) => p.problema).map((p) => <Banner key={p.id} status="error" title={p.nome} description={p.problema} />)}
             {parte === 'equipe' ? <>
-            <Grupo titulo="Quem trabalha aqui">
-              {retrato.agentes.map((a) => (
+            {([[`Especialistas de ${retrato.workspace.nome}`, retrato.agentes.filter((a) => !DE_BASE.has(a.nome))], ['Presentes em todo projeto', retrato.agentes.filter((a) => DE_BASE.has(a.nome))]] as const).map(([titulo, lista]) => (
+            <Grupo key={titulo} titulo={titulo}>
+              {!lista.length ? <Linha icone={UsersIcon} nome="Ainda nenhum" explica="O arquiteto os cria junto com o plano, conforme o que o projeto usa: telas, servidor, banco de dados." /> : null}
+              {lista.map((a) => (
                 <Linha key={a.arquivo} inicio={<Avatar nome={a.nome} humor="feliz" tamanho={32} />} nome={a.nome} explica={a.descricao}>
                   <Button size="sm" variant="ghost" label="Editar" aria-label={`Abrir o arquivo de ${a.nome}`} tooltip="Abre o arquivo com as instruções dele" onClick={() => void pedir(api.mostrarAgente(retrato.workspace.id, a.nome))} />
                 </Linha>
               ))}
             </Grupo>
+            ))}
             {/* A chave zera os diálogos abertos ao trocar de projeto. */}
             <SobMedida key={retrato.workspace.id} retrato={retrato} pedir={pedir} />
             </> : <>
@@ -62,6 +65,8 @@ export function Equipe({ parte, retrato, sistema, pedir, atualizar }: { parte: '
   );
 }
 
+/** Cuidam do processo, não da stack. */
+const DE_BASE = new Set(['arquiteto', 'facilitador', 'implementador', 'pesquisador', 'revisor']);
 /** Caracteres que não aparecem na tela mas que o agente lê: podem esconder instruções. */
 const INVISIVEIS = /[\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u{E0000}-\u{E007F}]/u;
 const paginaSegura = (url?: string): url is string => !!url && URL.canParse(url) && new URL(url).protocol === 'https:';

@@ -41,7 +41,10 @@ export function App() {
   const [passos, setPassos] = useState<{ lista: { tela: Exclude<Tela, 'ajustes'>; alvo?: string }[]; em: number }>({ lista: [{ tela: 'conversa' }], em: 0 });
   const { tela, alvo } = passos.lista[passos.em]!;
   const [ajustes, setAjustes] = useState<Aba | null>(null);
-  const irPara: IrPara = (t, a) => t === 'ajustes' ? setAjustes(a && a in ABAS ? a as Aba : 'projeto') : setPassos((p) => (p.lista[p.em]!.tela === t && p.lista[p.em]!.alvo === a ? p : { lista: [...p.lista.slice(0, p.em + 1), { tela: t, alvo: a }].slice(-50), em: Math.min(p.em + 1, 49) }));
+  const [alvoAjustes, setAlvoAjustes] = useState<string>();
+  /** `cofre/<pedido>` abre a página já no que falta. */
+  const abrirAjustes = (a = '') => { const [aba = '', resto] = a.split('/'); setAlvoAjustes(resto); setAjustes(aba in ABAS ? aba as Aba : 'projeto'); };
+  const irPara: IrPara = (t, a) => t === 'ajustes' ? abrirAjustes(a) : setPassos((p) => (p.lista[p.em]!.tela === t && p.lista[p.em]!.alvo === a ? p : { lista: [...p.lista.slice(0, p.em + 1), { tela: t, alvo: a }].slice(-50), em: Math.min(p.em + 1, 49) }));
   const [lateral, setLateral] = usePreferencia('lateral', true);
   const larga = useLargura(1100); // abaixo disto o resumo espremeria a conversa
   const [painel, setPainel] = usePreferencia('painel', window.innerWidth >= 1240);
@@ -179,7 +182,7 @@ export function App() {
         </VStack>
       )}
     </AppShell>
-    {ajustes && retrato ? <Ajustes aba={ajustes} setAba={setAjustes} fechar={() => setAjustes(null)} retrato={retrato} sistema={sistema} pedir={pedir} atualizar={lerSistema} /> : null}
+    {ajustes && retrato ? <Ajustes aba={ajustes} alvo={alvoAjustes} setAba={(a) => { setAlvoAjustes(undefined); setAjustes(a); }} fechar={() => setAjustes(null)} retrato={retrato} sistema={sistema} pedir={pedir} atualizar={lerSistema} /> : null}
     {/* Depois do restante: o Electron aplica as áreas de arrastar na ordem do documento. */}
     <Controles {...navegacao} />
     </>

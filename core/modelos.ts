@@ -15,6 +15,8 @@ export const VERSOES_CONHECIDAS: Record<string, string> = { opus: 'claude-opus-5
 export const TABELA_PADRAO: TabelaModelos = {
   arquitetura: [c('opus', 'high'), gc('claude-opus-5-5-high'), g('gemini-4-neon-high')],
   implementacao: [c('sonnet', 'medium'), g('gemini-4-neon-medium'), gc('claude-sonnet-5-5-medium')],
+  // O que a pessoa vê: até a sua própria avaliação dizer outra coisa, o Claude vem primeiro.
+  interface: [c('opus', 'medium'), gc('claude-opus-5-5-medium'), c('sonnet', 'medium'), g('gemini-4-neon-high')],
   revisao: [g('gemini-4-neon-high'), c('opus', 'medium'), gc('claude-opus-5-5-medium')],
   pesquisa: [g('gemini-4-hydrogen-medium'), c('sonnet', 'low'), gc('claude-sonnet-5-5-low')],
   escrita: [c('sonnet', 'low'), g('gemini-4-neon-low'), gc('claude-sonnet-5-5-low')],

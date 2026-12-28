@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { acharCiclo, conferirPlano } from '../core/arquiteto.ts';
 import { lerAgente } from '../core/agentes.ts';
+import { Cofre } from '../core/cofre.ts';
 import { Executor } from '../core/executor.ts';
 import { cotasDoAgy, Roteador } from '../core/modelos.ts';
 import { Memorias } from '../core/memoria.ts';
@@ -32,13 +33,13 @@ const pedido = (x: Partial<Pedido> = {}): Pedido => ({ sistema: 's', prompt: 'p'
 
 type Fn = (p: Pedido, provedor: string) => Promise<any> | any;
 /** O executor falso não alcança o ciclo de tarefas de código sem revisão; os testes daqui a desligam. */
-function montar(fn: Fn, dir = pasta(), dados = pasta(), config: Partial<ConfigProjeto> = { usarGit: false, revisarCodigo: false }) {
+function montar(fn: Fn, dir = pasta(), dados = pasta(), config: Partial<ConfigProjeto> = { usarGit: false, revisarCodigo: false }, cofre?: Cofre) {
   const fazer = (id: 'claude' | 'agy'): Provedor => ({ id, nome: id, comando: id, executar: async (_c, p) => ({ dados: p.prompt.startsWith('Decida quem atende') ? { quem: 'arquiteto' } : await fn(p, id) }) });
   const roteador = new Roteador();
   const recursos = new Recursos({ medir: async () => ({ cpu: 0, memoriaLivre: 1 }), nucleos: 8, memoriaGb: 64, intervalo: 2 });
   const motor = new Motor({ id: 'w', nome: 'w', pasta: dir }, {
     executor: new Executor({ claude: fazer('claude'), agy: fazer('agy') }, roteador, () => '/bin/true'),
-    recursos, equipeInicial: EQUIPE, dados, pessoais: new Memorias(join(dados, 'memoria'), 'pessoal', {}), avisar() {},
+    recursos, equipeInicial: EQUIPE, dados, pessoais: new Memorias(join(dados, 'memoria'), 'pessoal', {}), avisar() {}, ...(cofre && { cofre }),
   });
   motor.estado.config = { ...CONFIG_PADRAO, ...config };
   return { motor, roteador, dir, dados, arquivo: join(dados, 'estados/w.json') };
@@ -427,5 +428,167 @@ test('conversa única: depois de interromper a primeira, a triagem ainda vale, e
   assert.equal(motor.estado.missao!.pedido, 'minha ideia de novo');
   motor.configurar({ testarNaTela: false });
   assert.deepEqual([motor.config.testarNaTela, motor.config.maxRodadas], [false, CONFIG_PADRAO.maxRodadas]); // só muda o que veio
+  motor.fechar();
+});
+
+// ---------- cofre ----------
+
+const cofreFalso = () => new Cofre(join(pasta(), 'cofre.json'), { disponivel: async () => true, cifrar: async (t) => Buffer.from(t).reverse(), decifrar: async (d) => Buffer.from(d).reverse().toString() });
+const FALTA = { nome: 'MAPAS_KEY', servico: 'Mapas', site: 'api.mapas.com', paraQue: 'mostrar rotas', onde: '' };
+const chave = { nome: 'MAPAS_KEY', servico: 'Mapas', sites: ['api.mapas.com'], projetos: ['w'], valor: 'valor-do-mapa-123' };
+
+for (const editaArquivos of [false, true]) test(`cofre: a tarefa ${editaArquivos ? 'de código ' : ''}para, espera a chave e volta sozinha, sem gastar resgate`, async () => {
+  const cofre = cofreFalso();
+  const pedidos: string[] = [];
+  const { motor } = montar((p) => { pedidos.push(p.prompt); return { ...ok(), segredos: pedidos.length === 1 ? [FALTA] : [] }; }, undefined, undefined, { usarGit: false, revisarCodigo: false, testarNaTela: false, autonomia: 'autonomo' }, cofre);
+  motor.estado.tarefas.push(tarefa('T-1', { editaArquivos }));
+  motor.pausar(false);
+  await espera(() => motor.estado.tarefas[0].status === 'atencao');
+  await new Promise((f) => setTimeout(f, 60));
+  assert.deepEqual([motor.estado.tarefas[0].esperaCofre, motor.estado.tarefas[0].resgates, pedidos.length], [['MAPAS_KEY'], undefined, 1]);
+  assert.deepEqual(motor.faltaNoCofre.map((p) => [p.nome, p.tarefas]), [['MAPAS_KEY', ['T-1']]]);
+  await cofre.guardar(chave);
+  motor.verCofre();
+  await espera(() => motor.estado.tarefas[0].status === 'concluida');
+  assert.equal(motor.estado.tarefas[0].ciclo?.rodada ?? 1, 1);
+  assert.equal(motor.faltaNoCofre.length, 0);
+  assert.match(pedidos[1], /MAPAS_KEY: Mapas, só para api\.mapas\.com/);
+  assert.ok(!pedidos.join().includes(chave.valor));
+  assert.ok(!JSON.stringify(motor.retrato()).includes(chave.valor));
+  motor.fechar();
+});
+
+test('cofre: seguir sem avisa o agente e não pergunta de novo; cancelar apaga o pedido', async () => {
+  const cofre = cofreFalso();
+  const pedidos: string[] = [];
+  const { motor } = montar((p) => { pedidos.push(p.prompt); return { ...ok(), segredos: [FALTA] }; }, undefined, undefined, undefined, cofre);
+  motor.estado.tarefas.push(tarefa('T-1'));
+  motor.pausar(false);
+  await espera(() => motor.faltaNoCofre.length === 1);
+  motor.recusarPedido(motor.faltaNoCofre[0].id);
+  await espera(() => motor.estado.tarefas[0].status === 'concluida');
+  assert.match(pedidos[1], /preferiu seguir sem: MAPAS_KEY/);
+  motor.fechar();
+
+  const b = montar(() => ({ ...ok(), segredos: [FALTA] }), undefined, undefined, undefined, cofre).motor;
+  b.estado.tarefas.push(tarefa('T-1'));
+  b.pausar(false);
+  await espera(() => b.faltaNoCofre.length === 1);
+  b.cancelar('T-1');
+  assert.equal(b.faltaNoCofre.length, 0);
+  b.fechar();
+});
+
+test('cofre: chave guardada com o app fechado solta a tarefa, mas a fila volta pausada', async () => {
+  const cofre = cofreFalso();
+  const [dir, dados] = [pasta(), pasta()];
+  const a = montar(() => ({ ...ok(), segredos: [FALTA] }), dir, dados, undefined, cofre).motor;
+  a.estado.tarefas.push(tarefa('T-1'));
+  a.pausar(false);
+  await espera(() => a.estado.tarefas[0].status === 'atencao');
+  a.fechar();
+  await cofre.guardar(chave);
+  const b = montar(() => ok(), dir, dados, undefined, cofre).motor;
+  assert.deepEqual([b.estado.tarefas[0].status, b.estado.pausado, b.faltaNoCofre.length], ['aguardando', true, 0]);
+  b.fechar();
+});
+
+test('cofre: sozinho, o plano que pede uma chave espera por ela em vez de começar', async () => {
+  const cofre = cofreFalso();
+  let planos = 0;
+  const { motor } = montar((p) => {
+    if (ehArquiteto(p)) return planos++ ? { ...comPlano([]), plano: null } : comPlano([plan('A')], { segredos: [FALTA] });
+    if (p.prompt.includes('<conversa>')) return ok();
+    return { ...ok(), aprovado: true, ajustes: '', agentes: [], buscas: [], buscasSkills: [], buscasMcps: [] };
+  }, undefined, undefined, { usarGit: false, revisarCodigo: false, testarNaTela: false, autonomia: 'autonomo' }, cofre);
+  motor.estado.propostaEquipe = { em: '', agentes: [], skills: [], mcps: [] };
+  await motor.conversar('faça um mapa');
+  await espera(() => motor.estado.missao?.situacao === 'parada');
+  assert.equal(motor.estado.tarefas.length, 0);
+  assert.ok(motor.estado.missao!.esperaCofre);
+  await cofre.guardar(chave);
+  motor.verCofre();
+  await espera(() => motor.estado.tarefas.length === 1 && motor.estado.tarefas[0].status === 'concluida');
+  motor.fechar();
+});
+
+/** Modo sozinho em que o arquiteto responde com `respostas`, na ordem. */
+function sozinhoComCofre(respostas: object[]) {
+  const cofre = cofreFalso();
+  const pedidos: string[] = [];
+  const { motor } = montar((p) => {
+    if (ehArquiteto(p)) { pedidos.push(p.prompt); return respostas[Math.min(pedidos.length, respostas.length) - 1]; }
+    return { ...ok(), aprovado: true, ajustes: '' };
+  }, undefined, undefined, { usarGit: false, revisarCodigo: false, testarNaTela: false, autonomia: 'autonomo' }, cofre);
+  motor.estado.propostaEquipe = { em: '', agentes: [], skills: [], mcps: [] };
+  return { motor, cofre, pedidos, parada: () => espera(() => motor.estado.missao?.situacao === 'parada' && !motor.retrato().arquitetoPensando) };
+}
+const semPlano = (extra = {}) => ({ ...comPlano([]), plano: null, ...extra });
+
+test('cofre, sozinho: uma dúvida no meio da espera não cancela o plano', async () => {
+  const { motor, cofre, parada } = sozinhoComCofre([comPlano([plan('A')], { segredos: [FALTA] }), semPlano(), semPlano()]);
+  await motor.conversar('faça um mapa');
+  await parada();
+  await motor.conversar('onde consigo essa chave?');
+  await parada();
+  assert.ok(motor.estado.missao!.esperaCofre);
+  assert.match(motor.estado.missao!.pedido, /faça um mapa[\s\S]*onde consigo/);
+  await cofre.guardar(chave);
+  motor.verCofre();
+  await espera(() => motor.estado.missao?.situacao === 'terminada');
+  assert.equal(motor.estado.tarefas[0].status, 'concluida');
+  motor.fechar();
+});
+
+test('cofre, sozinho: pediu a chave antes de planejar, e volta a planejar quando ela chega', async () => {
+  const { motor, cofre, parada, pedidos } = sozinhoComCofre([semPlano({ segredos: [FALTA] }), comPlano([plan('A')]), semPlano()]);
+  await motor.conversar('faça um mapa');
+  await parada();
+  await cofre.guardar(chave);
+  motor.verCofre();
+  await espera(() => motor.estado.missao?.situacao === 'terminada');
+  assert.deepEqual([motor.estado.tarefas.length, pedidos.length], [1, 3]);
+  motor.fechar();
+});
+
+test('cofre, sozinho: um plano novo que não usa a chave larga o pedido e começa', async () => {
+  const { motor, parada } = sozinhoComCofre([comPlano([plan('A')], { segredos: [FALTA] }), comPlano([plan('B')]), semPlano()]);
+  await motor.conversar('faça um mapa');
+  await parada();
+  await motor.conversar('esqueça o mapa, só a tela de contato');
+  await espera(() => motor.estado.missao?.situacao === 'terminada');
+  assert.deepEqual([motor.faltaNoCofre.length, motor.estado.tarefas.map((t) => t.titulo)], [0, ['B']]);
+  motor.fechar();
+});
+
+test('cofre, sozinho: aprovar na mão o plano que esperava não prende a missão', async () => {
+  const { motor, cofre, parada } = sozinhoComCofre([comPlano([plan('A')], { segredos: [FALTA] }), semPlano()]);
+  await motor.conversar('faça um mapa');
+  await parada();
+  await motor.aprovarPlano(motor.estado.mensagens.at(-1)!.id);
+  await espera(() => motor.estado.missao?.situacao === 'terminada');
+  await cofre.guardar(chave);
+  motor.verCofre();
+  assert.equal(motor.estado.missao!.situacao, 'terminada');
+  assert.equal(motor.faltaNoCofre.length, 0);
+  motor.fechar();
+});
+
+test('cofre, sozinho: quem desiste do plano não o vê começar depois, e a conversa nova não deixa pedido para trás', async () => {
+  const { motor, cofre, parada } = sozinhoComCofre([comPlano([plan('A')], { segredos: [FALTA] }), semPlano({ desistiu: true }), comPlano([plan('B')], { segredos: [FALTA] })]);
+  await motor.conversar('faça um mapa');
+  await parada();
+  await motor.conversar('desisti, não faça nada');
+  assert.equal(motor.faltaNoCofre.length, 0);
+  await cofre.guardar(chave);
+  motor.verCofre();
+  await new Promise((f) => setTimeout(f, 40));
+  assert.equal(motor.estado.tarefas.length, 0);
+  cofre.remover(cofre.estado().segredos[0].id);
+  await motor.conversar('agora sim, outro mapa');
+  await parada();
+  assert.equal(motor.faltaNoCofre.length, 1);
+  motor.novaConversa();
+  assert.equal(motor.faltaNoCofre.length, 0);
   motor.fechar();
 });
