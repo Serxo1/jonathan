@@ -58,7 +58,7 @@ export class Loja {
     const existe = lstatSync(ignorar, { throwIfNoEntry: false });
     if (!existe || existe.isFile()) {
       const antes = existe ? readFileSync(ignorar, 'utf8') : '';
-      const falta = ['artefatos/', 'anexos/', 'conversas/'].filter((l) => !antes.split('\n').includes(l));
+      const falta = ['artefatos/', 'anexos/', 'conversas/', 'desenhos/'].filter((l) => !antes.split('\n').includes(l));
       if (falta.length) gravar(ignorar, `${antes && !antes.endsWith('\n') ? `${antes}\n` : antes}${falta.join('\n')}\n`);
     }
     mkdirSync(dirname(arquivoEstado), { recursive: true });
@@ -74,6 +74,7 @@ export class Loja {
   }
   get pastaAgentes() { return this.subpasta('agentes'); }
   get pastaArtefatos() { return this.subpasta('artefatos'); }
+  get pastaDesenhos() { return this.subpasta('desenhos'); }
   get pastaRoteiros() { return this.subpasta('roteiros'); }
 
   anexar(nome: string, dados: Uint8Array): string {

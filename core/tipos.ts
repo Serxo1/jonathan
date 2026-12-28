@@ -1,4 +1,5 @@
 // Vocabulário compartilhado entre o motor (Node), o Electron e a interface.
+import type { Ordem } from './ordens.ts';
 
 export type IdProvedor = 'claude' | 'agy';
 export type Familia = 'claude' | 'gemini';
@@ -52,6 +53,8 @@ export interface TarefaPlanejada {
   dependeDe: string[];
   criterios: string[];
   editaArquivos: boolean;
+  /** Desenho aprovado que esta tarefa constrói. */
+  desenho?: string;
 }
 export interface Plano { objetivo: string; tarefas: TarefaPlanejada[]; /** Especialistas que nascem quando o plano é aprovado. */ equipe?: AgenteProposto[] }
 
@@ -90,6 +93,8 @@ export interface RespostaArquiteto {
   arquitetura: Arquitetura | null;
   /** Chaves que faltam no cofre. */
   segredos: PedidoSegredo[];
+  /** Ordens para a prancheta de design. */
+  prancheta: Ordem[];
   /** A pessoa abandonou o plano que ainda não tinha começado. */
   desistiu: boolean;
 }
@@ -115,6 +120,14 @@ export interface Mensagem {
   arquiteturaMudou?: boolean;
   /** Chaves que o arquiteto pediu nesta resposta. */
   segredos?: string[];
+  /** Desenho que esta mensagem abriu ou aprovou. */
+  desenho?: string;
+  /** O que aconteceu na prancheta, contado sem ninguém perguntar. `prontas`: mostra as versões. */
+  noticia?: 'rascunho' | 'prontas' | 'mudou' | 'falhou';
+  /** Conversa sobre desenhos, resolvida na hora: não responde nem esconde o que o arquiteto perguntou. */
+  aparte?: boolean;
+  /** Abre o painel da prancheta quando chega. */
+  abre?: boolean;
   modelo?: string;
   familia?: Familia;
   provedor?: IdProvedor;
@@ -250,6 +263,9 @@ export interface EstadoSetup {
   em?: string;
 }
 
+/** Tokens e quanto eles custariam pela API. `entrada` não inclui o que veio do cache. */
+export interface Gasto { entrada: number; cache: number; saida: number; usd: number; /** Tokens de modelos sem preço conhecido, fora de `usd`. */ semPreco?: number }
+
 export interface Tentativa { modelo: string; inicio: string; fim: string; desfecho: string }
 
 export interface Tarefa extends TarefaPlanejada {
@@ -304,6 +320,7 @@ export interface Tarefa extends TarefaPlanejada {
   baseVisual?: number;
   /** Nomes que ela espera a pessoa guardar no cofre. */
   esperaCofre?: string[];
+  gasto?: Gasto;
 }
 
 /** Um pedido da pessoa sendo levado até o fim no modo autônomo. */
@@ -339,6 +356,12 @@ export interface Estado {
   resumo?: ResumoProjeto;
   propostaEquipe?: PropostaEquipe;
   pedidosCofre?: PedidoCofre[];
+  desenhos?: Desenho[];
+  ultimoDesenho?: number;
+  /** Conversa, planejamento e o que não é de uma tarefa só. */
+  gastoConversa?: Gasto;
+  /** Quando o app começou a contar neste projeto. */
+  gastoDesde?: string;
   /** Assinaturas do que a pessoa aceitou, por arquivo. */
   memoriasAceitas?: Record<string, string>;
   travasAceitas?: Record<string, string>;
@@ -357,7 +380,9 @@ export interface Agente {
 export interface Atividade { ferramenta: string; alvo?: string; erro?: string; de?: string; n?: number }
 
 export interface EstadoProvedor { id: IdProvedor; nome: string; caminho: string | null; versao?: string; problema?: string }
-export interface EstadoCota { grupo: string; esgotadaAte?: number; restante?: number }
+/** Um limite do plano. `usado`: 0 a 1. */
+export interface JanelaCota { id: '5h' | 'semanal' | (string & {}); nome?: string; usado: number; renovaEm?: number }
+export interface EstadoCota { grupo: string; esgotadaAte?: number; restante?: number; janelas?: JanelaCota[] }
 
 // ---------- navegador e artefatos ----------
 
@@ -413,6 +438,58 @@ export interface Artefato {
 }
 export type ArtefatoNovo = Pick<Artefato, 'titulo' | 'tipo'> & { conteudo: string };
 
+// ---------- prancheta ----------
+
+export interface VersaoDesenho {
+  id: string;
+  nome: string;
+  /** A direção que o diretor de arte pediu. */
+  ideia: string;
+  estado: 'desenhando' | 'pronta' | 'falhou';
+  /** O que o agente faz agora, em poucas palavras. */
+  passo?: string;
+  /** Telas que já dá para ver. */
+  telas: ('computador' | 'celular')[];
+  /** Cresce quando um agente muda o desenho; o que a pessoa muda já está na tela dela. */
+  rev: number;
+  /** Cresce a cada mudança, de quem for: a miniatura precisa ser refeita. */
+  foto?: number;
+  modelo?: string;
+  familia?: Familia;
+  provedor?: IdProvedor;
+  nota?: number;
+  comentario?: string;
+  /** A melhor, para o diretor de arte. */
+  indicada?: boolean;
+  /** Defeitos que o app mediu e ficaram. */
+  avisos?: string[];
+  problema?: string;
+  /** Modelos que falharam nesta versão, e por quê. */
+  tropecos?: string[];
+  /** Dá para voltar ao que era antes da última mudança de um agente. */
+  temAnterior?: boolean;
+}
+/** Um pedido de mudança: na versão inteira ou em um pedaço dela. */
+export interface AjusteDesenho { id: string; versao: string; onde?: string; texto: string; em: string; estado: 'esperando' | 'fazendo' | 'feito' | 'falhou'; resposta?: string; familia?: Familia }
+export interface Desenho {
+  id: string;
+  titulo: string;
+  pedido: string;
+  em: string;
+  estado: 'criando' | 'pronto' | 'aprovado';
+  passo?: string;
+  /** O conteúdo e as regras que valem para todas as versões. */
+  contexto?: string;
+  versoes: VersaoDesenho[];
+  ajustes: AjusteDesenho[];
+  escolhida?: string;
+  problema?: string;
+  /** Imagens que a pessoa anexou como referência. */
+  anexos?: string[];
+  /** Fotos de acervo aberto que os designers puderam usar. */
+  fotos?: { nome: string; hash: string; largura: number; altura: number; titulo: string; origem: string }[];
+}
+
 // ---------- memória e travas ----------
 
 export const TIPOS_MEMORIA = ['fato', 'armadilha', 'preferencia'] as const;
@@ -466,7 +543,7 @@ export interface Retrato {
   problema?: string;
   arquitetoPensando: boolean;
   /** Quem está respondendo agora. */
-  quemPensa?: 'arquiteto' | 'facilitador';
+  quemPensa?: 'arquiteto' | 'facilitador' | 'prancheta';
   equipePensando: boolean;
   /** O que o modo autônomo está fazendo entre um passo e outro. */
   fazendo?: string;

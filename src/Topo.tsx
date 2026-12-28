@@ -6,7 +6,7 @@ import { HStack } from '@astryxdesign/core/Layout';
 import { StatusDot, type StatusDotVariant } from '@astryxdesign/core/StatusDot';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { Toolbar } from '@astryxdesign/core/Toolbar';
-import { ChevronLeftIcon, CodeBracketIcon, FolderOpenIcon, ViewColumnsIcon } from '@heroicons/react/24/outline';
+import { ChevronLeftIcon, CodeBracketIcon, FolderOpenIcon, PaintBrushIcon, ViewColumnsIcon } from '@heroicons/react/24/outline';
 import type { ComponentProps } from 'react';
 import type { Retrato } from '../core/tipos.ts';
 import type { Pedir } from './App.tsx';
@@ -24,10 +24,12 @@ export function situacao(r: Retrato): { cor: StatusDotVariant; texto: string; vi
   const rodando = tarefas.filter((t) => t.status === 'rodando').length;
   const travadas = tarefas.filter((t) => t.status === 'atencao' && !t.resgatando).length;
   if (r.fazendo) return { cor: 'accent', texto: r.fazendo, vivo: true };
-  if (r.arquitetoPensando) return { cor: 'accent', texto: r.quemPensa === 'facilitador' ? 'Facilitador pensando' : 'Arquiteto pensando', vivo: true };
+  if (r.arquitetoPensando) return { cor: 'accent', texto: r.quemPensa === 'facilitador' ? 'Facilitador pensando' : r.quemPensa === 'prancheta' ? 'Entendendo o pedido' : 'Arquiteto pensando', vivo: true };
+  const desenhando = r.estado.desenhos?.find((d) => d.estado === 'criando' || d.versoes.some((v) => v.estado === 'desenhando'));
   const resgatadas = tarefas.filter((t) => t.resgatando);
   if (resgatadas.length) return { cor: 'accent', texto: `Procurando uma saída para ${resgatadas.map((t) => t.id).join(', ')}`, vivo: true };
   if (rodando) return { cor: 'accent', texto: `${contar(rodando, 'agente trabalhando', 'agentes trabalhando')}${r.maquina?.esperando ? `, ${r.maquina.esperando} esperando vaga` : ''}`, vivo: true };
+  if (desenhando) return { cor: 'accent', texto: `Desenhando: ${desenhando.titulo}`, vivo: true };
   if (r.equipePensando) return { cor: 'accent', texto: 'Montando a equipe', vivo: true };
   const chave = r.estado.pedidosCofre?.find((p) => p.estado === 'aberto');
   if (chave) return { cor: 'warning', texto: `Falta a chave: ${chave.servico}` };
@@ -41,7 +43,7 @@ export function situacao(r: Retrato): { cor: StatusDotVariant; texto: string; vi
 /** Há trabalho esperando a fila andar. */
 const parado = ({ estado: e }: Retrato) => e.pausado && (e.missao?.situacao === 'executando' || e.tarefas.some((t) => t.status === 'aguardando'));
 
-export function Topo({ titulo, voltar, verQuadro, retrato, pedir, editores, semLateral, painel, alternarPainel }: { titulo: string; voltar: () => void; verQuadro: () => void; retrato: Retrato; pedir: Pedir; editores: string[]; semLateral: boolean; painel?: boolean; alternarPainel: () => void }) {
+export function Topo({ titulo, voltar, verQuadro, verPrancheta, prancheta, retrato, pedir, editores, semLateral, painel, alternarPainel }: { titulo: string; voltar: () => void; verQuadro: () => void; verPrancheta: () => void; prancheta: boolean; retrato: Retrato; pedir: Pedir; editores: string[]; semLateral: boolean; painel?: boolean; alternarPainel: () => void }) {
   const s = situacao(retrato);
   const { id } = retrato.workspace;
   return (
@@ -60,6 +62,7 @@ export function Topo({ titulo, voltar, verQuadro, retrato, pedir, editores, semL
         <HStack gap={3} vAlign="center">
           {titulo ? null : <Etapas retrato={retrato} />}
           <HStack gap={1} vAlign="center">
+          {titulo ? null : <IconButton size="sm" variant="ghost" aria-pressed={prancheta} label="Prancheta" tooltip={prancheta ? 'Fechar a prancheta' : 'Prancheta de design'} icon={<Icon icon={PaintBrushIcon} size="sm" />} onClick={verPrancheta} />}
           {!titulo && retrato.estado.tarefas.length ? <IconButton size="sm" variant="ghost" label="Quadro de tarefas" tooltip="Quadro de tarefas" icon={<Icon icon={ViewColumnsIcon} size="sm" />} onClick={verQuadro} /> : null}
           <DropdownMenu hasChevron={false} button={{ label: 'Abrir pasta', isIconOnly: true, tooltip: 'Abrir pasta', size: 'sm', variant: 'ghost', icon: <Icon icon={FolderOpenIcon} size="sm" /> }} alignment="end">
             <DropdownMenuItem icon={FolderOpenIcon} label="Mostrar no Finder" onClick={() => void pedir(api.abrirPasta(id))} />

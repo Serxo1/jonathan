@@ -57,6 +57,20 @@ Quando uma tarefa muda algo visível, um agente escreve roteiros de uso (clicar,
 
 Os agentes também criam páginas, documentos e diagramas. Tudo fica em **Artefatos**.
 
+## Prancheta de design
+
+Antes de alguém escrever código, dá para ver a tela pronta. Peça na conversa: "desenhe a tela inicial".
+
+1. O desenho corre em segundo plano, e a conversa continua livre. Um diretor de arte lê o projeto e escreve a direção, e um designer faz as telas de computador e de celular. Para comparar, peça "duas ideias" ou "três ideias": cada uma sai de um modelo diferente e gasta mais do seu limite. Quem desenha escreve React com peças prontas, 21 fontes livres e fotos de domínio público. A primeira versão aparece logo; em seguida outro modelo critica a foto e o autor corrige só os trechos necessários. O app mede contraste, texto cortado, sobreposição e letra pequena.
+2. Com mais de uma versão, uma IA de cada família compara todas sem saber quem fez. Quando fica pronto, o Jonathan avisa e abre a prancheta ao lado da conversa.
+3. Você continua falando com ele: "deixe esse botão maior", "a segunda com menos cores", "desfaz". Clique em um pedaço do desenho para o pedido valer só ali, ou mexa com o mouse. Pedidos seguidos entram na fila.
+4. Em tela cheia, a prancheta ocupa a janela e a conversa vira a lateral.
+5. "Gostei, pode construir", ou o botão **Aprovar e construir**, cria a tarefa do frontend com as fotos, as medidas e o código do desenho. Na revisão, a tela pronta é comparada com o desenho.
+
+As fotos vêm do [Openverse](https://openverse.org), que permite poucas buscas por dia. Para buscar à vontade, crie uma chave gratuita no [Pexels](https://www.pexels.com/api/) e guarde no cofre, para o site `api.pexels.com`. Só as palavras da busca saem do seu computador.
+
+O editor é o [OpenPencil](https://github.com/open-pencil/open-pencil) (MIT), embutido no app. As peças de `prancheta/pecas` são adaptadas do [shadcn/ui](https://ui.shadcn.com) e do [Magic UI](https://magicui.design) (MIT), e viram camadas que você edita. O que as IAs desenham é código, por isso roda em uma página isolada, sem internet, sem seus arquivos e sem acesso ao resto do app.
+
 ## Verificações no seu computador
 
 Em Ajustes você escolhe os comandos (testes, tipos, build) que rodam em toda tarefa. Sozinho, o app usa os que o projeto já tem. Eles rodam isolados pelo sandbox do macOS, sem internet, salvo se você permitir. Assim, as tentativas dos agentes não gastam minutos do GitHub Actions, e cada plano vira um PR só. O resultado vai no PR e no status `jonathan/verificacoes` do commit.
@@ -66,6 +80,12 @@ Em Ajustes você escolhe os comandos (testes, tipos, build) que rodam em toda ta
 Junto com o plano, o arquiteto monta a equipe daquele projeto conforme a stack: frontend, backend, banco de dados, celular, publicação ou um domínio próprio. Cada especialista parte de um guia que vem com o app e recebe o que é específico do projeto. Projeto com telas sempre tem alguém de frontend.
 
 O visual também é conferido: o app fotografa a tela no computador e no celular, e um modelo de outra família dá uma nota. Abaixo de 7, a tarefa volta com a crítica, no máximo duas vezes. Em Ajustes, Modelos e cota, a avaliação dos seus modelos inclui uma prova em que todos desenham a mesma tela e os juízes avaliam sem saber de quem é.
+
+## Uso e gasto
+
+Na lateral, um anel em volta de cada assinatura mostra o limite mais perto de acabar. Passe o mouse para ver cada limite do seu plano, como o de 5 horas e o semanal, e quando ele renova.
+
+O resumo do projeto e cada tarefa mostram os tokens usados e quanto eles custariam pela API. Você não paga esse valor: ele já está na assinatura. O Claude informa o valor; para os modelos do Antigravity, o app calcula com a tabela pública de preços, em `core/precos.ts`.
 
 ## Cofre de chaves e senhas
 
@@ -97,7 +117,7 @@ O app mede processador, memória, temperatura e bateria, e só abre mais trabalh
 | `.jonathan/projeto.md` e `arquitetura.md` | Resumo da ideia e desenho do sistema |
 | `.jonathan/decisoes/`, `tarefas/` | Decisões aceitas e relatório de cada tarefa |
 | `.jonathan/roteiros/` | Testes na tela que passaram |
-| `.jonathan/artefatos/`, `anexos/`, `conversas/` | Peças, arquivos que você anexou e conversas antigas. Ficam fora do Git. |
+| `.jonathan/artefatos/`, `anexos/`, `conversas/`, `desenhos/` | Peças, arquivos que você anexou, conversas antigas e desenhos aprovados. Ficam fora do Git. |
 | `.jonathan/memoria/`, `travas/`, `skills/` | O que os agentes aprenderam, regras e skills |
 | `~/Library/Application Support/jonathan/` | Conversas, quadro, worktrees, tabela de modelos e memória pessoal |
 
@@ -128,6 +148,9 @@ Achou uma falha? Veja [SECURITY.md](SECURITY.md).
 | `core/motor.ts` | Conversas, quadro e memória de um projeto |
 | `core/oficina.ts` e `ciclo.ts` | Tarefas de código e o ciclo delas, com [LangGraph](https://github.com/langchain-ai/langgraphjs) |
 | `core/autonomia.ts` | O que outra IA decide quando ninguém está olhando |
+| `core/ordens.ts` | Transforma o que você pede na conversa em ordens para a prancheta |
+| `core/estudio.ts`, `prancheta.ts`, `prancheta/` | Quem desenha, e a página isolada com o editor e as peças |
+| `core/material.ts`, `guia-de-desenho.ts`, `imagens.ts` | Fontes, estilos, regras de acabamento e busca de fotos |
 | `core/roteiro.ts`, `servidor.ts`, `artefatos.ts` | Testes na tela, projeto no ar e peças |
 | `core/git.ts`, `verificacoes.ts`, `travas.ts`, `recursos.ts` | Worktrees, comandos isolados, regras e controle do computador |
 | `core/provedores/` | Um arquivo por CLI |

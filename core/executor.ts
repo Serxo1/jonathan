@@ -1,9 +1,10 @@
 import { join } from 'node:path';
 import type { Roteador } from './modelos.ts';
 import { acharComando, ErroProvedor } from './processo.ts';
+import { gastoDe } from './precos.ts';
 import { acharSegredos } from './projeto.ts';
 import type { Provedor } from './provedores/tipos.ts';
-import type { Atividade, Familia, IdProvedor, OpcaoModelo, Tentativa, TipoTarefa } from './tipos.ts';
+import type { Atividade, Familia, Gasto, IdProvedor, OpcaoModelo, Tentativa, TipoTarefa } from './tipos.ts';
 
 export interface Trabalho {
   tipo: TipoTarefa;
@@ -22,6 +23,9 @@ export interface Trabalho {
   aoFalhar?: (t: Tentativa) => void;
   /** `modelo` começa como a última versão conhecida e é corrigido quando a CLI informa a real. */
   aoTentar?: (o: OpcaoModelo, modelo: string) => void;
+  /** Id da tarefa que paga a conta. Sem ele, é do projeto. */
+  conta?: string;
+  aoGastar?: (g: Gasto) => void;
   /** Força estes modelos, nesta ordem, em vez da tabela. */
   opcoes?: OpcaoModelo[];
 }
@@ -50,6 +54,13 @@ export class Executor {
     this.provedores = provedores;
     this.roteador = roteador;
     this.localizar = localizar;
+  }
+
+  /** O mesmo executor, que avisa quanto cada trabalho gastou. */
+  contando(anotar: (g: Gasto, conta?: string) => void): Executor {
+    const outro: Executor = Object.create(this);
+    outro.executar = (t) => this.executar({ ...t, aoGastar: (g) => { anotar(g, t.conta); t.aoGastar?.(g); } });
+    return outro;
   }
 
   async executar(t: Trabalho): Promise<Feito> {
@@ -86,6 +97,7 @@ export class Executor {
           aoAlterar: (a) => t.aoAlterar?.(a),
           aoAgir: (a) => t.aoAgir?.(a),
           aoSaberCota: (cota) => this.roteador.anotarCota(cota),
+          aoGastar: (u) => t.aoGastar?.(gastoDe(modelo, u)),
         });
         const dados = t.conferir(r.dados);
         this.semLogin.delete(opcao.provedor);

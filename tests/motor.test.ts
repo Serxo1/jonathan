@@ -592,3 +592,19 @@ test('cofre, sozinho: quem desiste do plano não o vê começar depois, e a conv
   assert.equal(motor.faltaNoCofre.length, 0);
   motor.fechar();
 });
+
+test('gasto: cada tarefa paga o seu, e a conversa fica no projeto, mesmo quando a resposta não serve', async () => {
+  let n = 0;
+  const { motor, arquivo } = montar((p) => {
+    p.aoGastar?.({ entrada: 1000, cacheLido: 0, cacheEscrito: 0, saida: 0, usd: ehArquiteto(p) ? 1 : 0.25 });
+    if (ehArquiteto(p)) return comPlano([plan('A')]);
+    if (++n === 1) throw new Error('caiu');
+    return ok();
+  });
+  await motor.conversar('vai');
+  await motor.aprovarPlano(motor.estado.mensagens.at(-1)!.id);
+  await espera(() => motor.estado.tarefas[0]?.status === 'concluida');
+  assert.deepEqual([motor.estado.tarefas[0].gasto!.usd, motor.estado.gastoConversa!.usd], [0.5, 1]);
+  motor.fechar();
+  assert.equal(JSON.parse(readFileSync(arquivo, 'utf8')).tarefas[0].gasto.entrada, 2000);
+});

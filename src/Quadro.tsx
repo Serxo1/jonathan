@@ -30,6 +30,8 @@ import { Cursores, equipeDa, presentes, responsavel } from './Cursores.tsx';
 import { TesteNaTela } from './TesteNaTela.tsx';
 import { Vivo } from './Vivo.tsx';
 import { acharChave } from '../core/chaves.ts';
+import { tokensDe } from '../core/precos.ts';
+import { ComGasto, dolares, tokens } from './Gasto.tsx';
 import { AvisoChave } from './AvisoChave.tsx';
 import { api, chamadas, entregas, horario, nomeModelo, STATUS, TIPOS, useRascunho } from './util.ts';
 
@@ -392,6 +394,7 @@ function Detalhe({ t, retrato, pedir, verMudancas, fechar }: { t: Tarefa; retrat
         <MetadataListItem label="Agente">{t.agente}</MetadataListItem>
         {t.modelo ? <MetadataListItem label="Modelo"><NomeModelo id={t.modelo} familia={t.familia} provedor={t.provedor} /></MetadataListItem> : null}
         <MetadataListItem label="Tipo">{TIPOS[t.tipo]}</MetadataListItem>
+        {t.gasto ? <MetadataListItem label="Gasto"><ComGasto gasto={t.gasto}><Text hasTabularNumbers>{`${tokens(tokensDe(t.gasto))}, ${dolares(t.gasto.usd)} pela API`}</Text></ComGasto></MetadataListItem> : null}
         <MetadataListItem label="Acesso">{t.editaArquivos ? 'Lê e altera arquivos' : 'Só leitura'}</MetadataListItem>
         {t.dependeDe.length ? <MetadataListItem label="Depende de">{t.dependeDe.join(', ')}</MetadataListItem> : null}
         {t.tentativas.map((x, i) => <MetadataListItem key={i} label={nomeModelo(x.modelo)}>{x.desfecho}</MetadataListItem>)}

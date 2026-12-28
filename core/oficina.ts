@@ -168,7 +168,7 @@ export class Oficina {
         if (!this.casa.config().revisarCodigo) return null;
         const diff = emGit() ? await this.git.diferenca({ plano: t.plano!, tarefa: t.id }) : null;
         if (diff && !diff.arquivos.length) return { aprovado: true, resumo: 'A tarefa não mudou nenhum arquivo.', problemas: [] };
-        const feito = await this.comVez(t, 'agente', sinal, (s) => this.executor.executar({
+        const feito = await this.comVez(t, 'agente', sinal, (s) => this.executor.executar({ conta: t.id,
           tipo: 'revisao', autores: t.familia ? [t.familia] : [], sistema: this.casa.instrucoes('revisor'), esquema: ESQUEMA_PARECER,
           projeto: pasta(), acesso: 'leitura', web: false, sinal: s, conferir: conferirParecer, ...anotar,
           aoAgir: (a: Atividade) => this.casa.registrar(t.id, { ...a, de: 'revisor' }),
@@ -211,7 +211,7 @@ export class Oficina {
           ...(correcoes ? [`## Rodada ${rodada}: o que precisa ser corrigido\n${correcoes}`] : []),
         ].join('\n\n');
         t.iniciada = true;
-        const feito = await this.comVez(t, 'agente', sinal, (s) => this.executor.executar({
+        const feito = await this.comVez(t, 'agente', sinal, (s) => this.executor.executar({ conta: t.id,
           tipo: t.tipo, sistema: this.casa.instrucoes(t.agente), prompt, esquema: this.casa.esquemaTarefa,
           projeto: pasta(), acesso: 'edicao', web: false, sinal: s, ...anotar,
           ...(t.reforco && { opcoes: this.executor.roteador.opcoes('arquitetura') }),
@@ -391,8 +391,8 @@ export class Oficina {
     try {
       mkdirSync(olhar, { recursive: true });
       const nomes = fotos.map((png, i) => { const n = `tela-${i + 1}.png`; writeFileSync(join(olhar, n), png); return `.jonathan/olhar/${n}`; });
-      const feito = await this.comVez(t, 'agente', sinal, (s) => this.executor.executar({
-        tipo: 'interface', opcoes, sistema: 'Você é diretor de arte: exigente, concreto e justo.', esquema: ESQUEMA_OLHAR, prompt: promptOlhar(t, nomes, existsSync(join(pasta, 'DESIGN.md'))),
+      const feito = await this.comVez(t, 'agente', sinal, (s) => this.executor.executar({ conta: t.id,
+        tipo: 'interface', opcoes, sistema: 'Você é diretor de arte: exigente, concreto e justo.', esquema: ESQUEMA_OLHAR, prompt: promptOlhar(t, nomes, existsSync(join(pasta, 'DESIGN.md')), t.desenho ? ['computador', 'celular'].map((n) => `.jonathan/desenhos/${t.desenho}/${n}.png`).filter((c) => existsSync(join(pasta, c))) : []),
         projeto: pasta, acesso: 'leitura', web: false, sinal: s, conferir: conferirOlhar,
         aoAgir: (a) => this.casa.registrar(t.id, { ...a, de: 'diretor-de-arte' }), aoFalhar: (x) => { t.tentativas.push(x); },
       }));
@@ -453,7 +453,7 @@ export class Oficina {
         const reprovados = t.reprovados ?? [];
         const conhecidos = juntar(reprovados, juntar(t.roteiros ?? [], guardados));
         const pedir = async (anteriores: Roteiro[], falha?: ResultadoRoteiro[]): Promise<RespostaRoteiros> => {
-          const r = (await this.recursos.usar('agente', s, (x) => this.executor.executar({
+          const r = (await this.recursos.usar('agente', s, (x) => this.executor.executar({ conta: t.id,
             tipo: 'implementacao', sistema: 'Você testa aplicações como uma pessoa usaria, com poucos roteiros que valem a pena.', esquema: ESQUEMA_ROTEIROS,
             prompt: promptRoteiros({ titulo: t.titulo, descricao: t.descricao, criterios: t.criterios, diff: (diff?.texto ?? `Arquivos alterados: ${t.arquivos.join(', ')}`).slice(0, 40_000), anteriores, tela, falha }),
             projeto: pasta, acesso: 'leitura', web: false, sinal: x, conferir: conferirRespostaRoteiros,
@@ -549,7 +549,7 @@ export class Oficina {
       const [antes, depois] = [join(base, 'antes'), join(base, 'depois')];
       await this.git.extrair(erro.commit, antes);
       await this.git.extrair(corrigido, depois);
-      const feito = await this.recursos.usar('agente', sinal, async (s) => this.executor.executar({
+      const feito = await this.recursos.usar('agente', sinal, async (s) => this.executor.executar({ conta: t.id,
         tipo: 'implementacao', sistema: 'Você cria regras de análise de código precisas, que acusam uma classe de erro sem acusar código certo.',
         prompt: promptTrava(erro.texto, await this.git.entre(erro.commit, corrigido)), esquema: ESQUEMA_TRAVA,
         projeto: depois, acesso: 'leitura', web: false, sinal: s, conferir: (d) => ({ trava: montarTrava(d) }),

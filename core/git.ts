@@ -16,7 +16,7 @@ const LIMITE_DIFF = 200_000;
 const CLONAVEIS = ['node_modules', '.venv', 'venv', 'vendor'];
 const NUNCA_ADICIONAR = new Set(['node_modules', '.venv', 'venv', '__pycache__']);
 const TRAVAS_DE_VERSAO = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|uv\.lock|poetry\.lock|Cargo\.lock|go\.sum)$/;
-const PARA_AGENTES = ['decisoes', 'arquitetura.md', 'projeto.md', 'skills'];
+const PARA_AGENTES = ['decisoes', 'arquitetura.md', 'projeto.md', 'skills', 'desenhos'];
 /** Valem mais que a configuração do repositório, que não é confiável e pode mandar executar programas. */
 const SEGURO = [
   'core.hooksPath=/dev/null', 'core.fsmonitor=false', 'core.quotePath=false', 'commit.gpgsign=false', 'log.showSignature=false',

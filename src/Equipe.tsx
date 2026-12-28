@@ -9,7 +9,6 @@ import { HStack, Layout, LayoutContent, LayoutFooter, VStack } from '@astryxdesi
 import { Link } from '@astryxdesign/core/Link';
 import { List, ListItem } from '@astryxdesign/core/List';
 import { Markdown } from '@astryxdesign/core/Markdown';
-import { ProgressBar } from '@astryxdesign/core/ProgressBar';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { PuzzlePieceIcon, UsersIcon } from '@heroicons/react/24/outline';
@@ -20,6 +19,7 @@ import { Avatar } from './Avatar.tsx';
 import { Grupo, Linha } from './Linhas.tsx';
 import { Logo } from './Logo.tsx';
 import { Setup } from './Setup.tsx';
+import { Janelas } from './Uso.tsx';
 import { api, GRUPOS, horario } from './util.ts';
 
 export function Equipe({ parte, retrato, sistema, pedir, atualizar }: { parte: 'equipe' | 'modelos'; retrato: Retrato; sistema: Sistema | null; pedir: Pedir; atualizar: () => Promise<boolean> }) {
@@ -44,17 +44,17 @@ export function Equipe({ parte, retrato, sistema, pedir, atualizar }: { parte: '
             {/* A chave zera os diálogos abertos ao trocar de projeto. */}
             <SobMedida key={retrato.workspace.id} retrato={retrato} pedir={pedir} />
             </> : <>
-            <Grupo titulo="Quanto resta das suas assinaturas" fim={<Button size="sm" variant="ghost" label="Atualizar" clickAction={async () => { await atualizar(); }} />}>
+            <Grupo titulo="Uso das suas assinaturas" fim={<Button size="sm" variant="ghost" label="Atualizar" clickAction={async () => { await atualizar(); }} />}>
               {(sistema?.cotas ?? []).flatMap((c) => {
                 const esgotada = (c.esgotadaAte ?? 0) > Date.now();
-                if (!esgotada && c.restante === undefined) return [];
+                if (!esgotada && !c.janelas?.length) return [];
                 return [(
                   <Linha key={c.grupo} inicio={<Logo de={c.grupo === 'agy-gemini' ? 'gemini' : 'claude'} tamanho={20} />} nome={GRUPOS[c.grupo] ?? c.grupo} explica={esgotada ? `Esgotada. Volta ${horario(c.esgotadaAte!)}; até lá, outro modelo assume.` : undefined}>
-                    {esgotada ? null : <ProgressBar style={{ width: 200 }} label={GRUPOS[c.grupo] ?? c.grupo} isLabelHidden value={Math.round(c.restante! * 100)} hasValueLabel variant={c.restante! < 0.15 ? 'warning' : 'accent'} />}
+                    {c.janelas?.length ? <Janelas cotas={[c]} /> : null}
                   </Linha>
                 )];
               })}
-              {sistema && !sistema.cotas.some((c) => c.grupo === 'claude') ? <Linha inicio={<Logo de="claude" tamanho={20} />} nome="Assinatura Claude" explica="Aparece depois do primeiro uso nesta sessão." /> : null}
+              {sistema && !sistema.cotas.some((c) => c.grupo === 'claude') ? <Linha inicio={<Logo de="claude" tamanho={20} />} nome="Assinatura Claude" explica="O uso aparece depois da primeira tarefa com ela." /> : null}
             </Grupo>
             <Setup sistema={sistema} pedir={pedir} />
             </>}

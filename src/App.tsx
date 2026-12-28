@@ -8,7 +8,7 @@ import { HStack, StackItem, VStack } from '@astryxdesign/core/Layout';
 import { SideNav, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav';
 import { useToast } from '@astryxdesign/core/Toast';
 import { Cog6ToothIcon, Squares2X2Icon, FolderIcon, FolderPlusIcon, PlusIcon, XMarkIcon } from '@heroicons/react/24/outline';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Api } from '../core/api.ts';
 import type { Retrato, Workspace } from '../core/tipos.ts';
 import { Arquitetura } from './Arquitetura.tsx';
@@ -20,15 +20,18 @@ import { Decisoes } from './Decisoes.tsx';
 import { Geral } from './Geral.tsx';
 import { Controles, type Navegacao } from './Janela.tsx';
 import { Painel } from './Painel.tsx';
+import { Prancheta, type AcoesDaMesa } from './Prancheta.tsx';
+import { ResizeHandle, useResizable } from '@astryxdesign/core/Resizable';
+import type { Vista } from '../core/ordens.ts';
 import { Quadro } from './Quadro.tsx';
 import { doProjeto, dosAjustes, maisUrgente, Ponto, useVisto } from './Sinal.tsx';
 import { Topo } from './Topo.tsx';
 import { api, useLargura, usePreferencia } from './util.ts';
 
-export type Tela = 'geral' | 'conversa' | 'quadro' | 'arquitetura' | 'decisoes' | 'artefatos' | 'ajustes';
+export type Tela = 'geral' | 'conversa' | 'quadro' | 'arquitetura' | 'decisoes' | 'artefatos' | 'prancheta' | 'ajustes';
 /** `alvo`: a tarefa a abrir no quadro ou a página dos ajustes, que abrem por cima da conversa. */
 export type IrPara = (t: Tela, alvo?: string) => void;
-const TITULOS: Record<Exclude<Tela, 'ajustes'>, string> = { geral: '', conversa: '', quadro: 'Quadro', arquitetura: 'Arquitetura', decisoes: 'Decisões', artefatos: 'Artefatos' };
+const TITULOS: Record<Exclude<Tela, 'ajustes' | 'prancheta'>, string> = { geral: '', conversa: '', quadro: 'Quadro', arquitetura: 'Arquitetura', decisoes: 'Decisões', artefatos: 'Artefatos' };
 export type Sistema = Awaited<ReturnType<Api['sistema']>>;
 /** Executa um pedido ao motor e mostra o erro, se houver. */
 export type Pedir = (acao: Promise<unknown>) => Promise<boolean>;
@@ -38,13 +41,26 @@ export function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [atual, setAtual] = useState<string | null>(null);
   const [retratos, setRetratos] = useState<Record<string, Retrato>>({});
-  const [passos, setPassos] = useState<{ lista: { tela: Exclude<Tela, 'ajustes'>; alvo?: string }[]; em: number }>({ lista: [{ tela: 'conversa' }], em: 0 });
+  const [passos, setPassos] = useState<{ lista: { tela: Exclude<Tela, 'ajustes' | 'prancheta'>; alvo?: string }[]; em: number }>({ lista: [{ tela: 'conversa' }], em: 0 });
   const { tela, alvo } = passos.lista[passos.em]!;
   const [ajustes, setAjustes] = useState<Aba | null>(null);
   const [alvoAjustes, setAlvoAjustes] = useState<string>();
   /** `cofre/<pedido>` abre a página já no que falta. */
   const abrirAjustes = (a = '') => { const [aba = '', resto] = a.split('/'); setAlvoAjustes(resto); setAjustes(aba in ABAS ? aba as Aba : 'projeto'); };
-  const irPara: IrPara = (t, a) => t === 'ajustes' ? abrirAjustes(a) : setPassos((p) => (p.lista[p.em]!.tela === t && p.lista[p.em]!.alvo === a ? p : { lista: [...p.lista.slice(0, p.em + 1), { tela: t, alvo: a }].slice(-50), em: Math.min(p.em + 1, 49) }));
+  const irPara: IrPara = (t, a) => t === 'ajustes' ? abrirAjustes(a) : t === 'prancheta' ? abrirPrancheta(a) : setPassos((p) => (p.lista[p.em]!.tela === t && p.lista[p.em]!.alvo === a ? p : { lista: [...p.lista.slice(0, p.em + 1), { tela: t, alvo: a }].slice(-50), em: Math.min(p.em + 1, 49) }));
+  /** A prancheta mora ao lado da conversa: é por ela que a pessoa dá as ordens. */
+  const [prancheta, setPrancheta] = useState<{ projeto: string; desenho?: string; cheia: boolean; vez: number } | null>(null);
+  const [vista, setVista] = useState<Vista>();
+  const mesa = useRef<AcoesDaMesa>(null);
+  /** Sem dizer qual, abre o último e fica nele: um desenho novo não troca o que a pessoa está vendo. */
+  const abrirPrancheta = (desenho?: string, projeto = atual) => {
+    if (!projeto) return;
+    const ultimo = retratos[projeto]?.estado.desenhos?.at(-1)?.id;
+    setPrancheta((p) => { const antes = p?.projeto === projeto ? p : undefined; return { projeto, cheia: antes?.cheia ?? false, desenho: desenho ?? antes?.desenho ?? ultimo, vez: (p?.vez ?? 0) + 1 }; });
+    setPassos((p) => (p.lista[p.em]!.tela === 'conversa' ? p : { lista: [...p.lista.slice(0, p.em + 1), { tela: 'conversa' as const }].slice(-50), em: Math.min(p.em + 1, 49) }));
+  };
+  const aoLado = useResizable({ defaultSize: 480, minSize: 340, maxSize: 900, autoSaveId: 'conversa-ao-lado' });
+  const naCheia = useResizable({ defaultSize: 360, minSize: 300, maxSize: 560, autoSaveId: 'conversa-na-cheia' });
   const [lateral, setLateral] = usePreferencia('lateral', true);
   const larga = useLargura(1100); // abaixo disto o resumo espremeria a conversa
   const [painel, setPainel] = usePreferencia('painel', window.innerWidth >= 1240);
@@ -83,7 +99,7 @@ export function App() {
       for (const w of l.slice(1, 20)) api.abrir(w.id).then(guardar, () => {});
     }));
     void lerSistema();
-    const parar = [api.aoMudar(guardar), api.aoMudarSetup((setup) => setSistema((v) => v && { ...v, setup }))];
+    const parar = [api.aoMudar(guardar), api.aoMudarSetup((setup) => setSistema((v) => v && { ...v, setup })), api.aoMudarCotas((cotas) => setSistema((v) => v && { ...v, cotas }))];
     return () => parar.forEach((f) => f());
   }, []);
 
@@ -102,9 +118,34 @@ export function App() {
   useVisto(tela === 'geral' ? undefined : retrato); // na visão geral a pessoa ainda não viu o conteúdo
   const novaConversa = async () => { if (atual && await pedir(api.novaConversa(atual))) avisar({ type: 'info', body: 'Conversa guardada em .jonathan/conversas. Decisões, memória e quadro continuam valendo.' }); };
 
+  const mesaAberta = tela === 'conversa' && prancheta?.projeto === atual && !!retrato;
+  const fecharPrancheta = () => { void Promise.resolve(mesa.current?.gravar()).finally(() => { setPrancheta(null); setVista(undefined); }); };
+  // Quando um desenho fica pronto, o painel abre sozinho. Se a pessoa está em outro lugar, só avisa.
+  const agora = useRef(atual); // o aviso pode ser clicado bem depois
+  agora.current = atual;
+  // O primeiro desenho do projeto aparece com o painel já aberto e vazio.
+  const primeiro = mesaAberta && !prancheta!.desenho ? retrato!.estado.desenhos?.at(-1)?.id : undefined;
+  useEffect(() => { if (primeiro) abrirPrancheta(primeiro); }, [primeiro]);
+  const lidas = useRef(new Map<string, Set<string>>());
+  useEffect(() => {
+    for (const r of Object.values(retratos)) {
+      const id = r.workspace.id, antes = lidas.current.get(id);
+      lidas.current.set(id, new Set(r.estado.mensagens.map((m) => m.id)));
+      const nova = antes && r.estado.mensagens.findLast((m) => m.abre && !antes.has(m.id));
+      if (!nova) continue;
+      const aqui = id === atual && tela === 'conversa';
+      const mesmo = mesaAberta && prancheta?.desenho?.split('/')[0] === nova.desenho;
+      // Um pedido da pessoa ou um desenho que terminou abre o painel. Uma mudança pequena em outro desenho só avisa.
+      if (aqui && (!mesaAberta || mesmo || nova.noticia !== 'mudou')) { if (!mesmo) void Promise.resolve(mesa.current?.gravar()).finally(() => abrirPrancheta(nova.desenho, id)); continue; }
+      const titulo = r.estado.desenhos?.find((d) => d.id === nova.desenho)?.titulo ?? 'O desenho';
+      avisar({ type: 'info', body: `${titulo}${id === atual ? '' : `, em ${r.workspace.nome}`}: ${nova.noticia === 'rascunho' ? 'primeira versão na prancheta' : nova.noticia === 'prontas' ? 'desenhos prontos' : 'desenho atualizado'}.`, endContent: <Button size="sm" label="Ver" onClick={() => { if (id !== agora.current) abrir(id); abrirPrancheta(nova.desenho, id); }} /> });
+    }
+  }, [retratos]);
+
   const podeRecomecar = !!retrato?.estado.mensagens.length && !retrato.arquitetoPensando && !retrato.fazendo;
   // Nas outras telas o conteúdo precisa da largura toda.
-  const conversa = larga && tela === 'conversa';
+  const cheia = mesaAberta && (prancheta!.cheia || !larga);
+  const conversa = larga && tela === 'conversa' && !mesaAberta;
   const navegacao: Navegacao = {
     lateral, alternar: () => setLateral((v) => !v),
     voltar: passos.em > 0 ? () => setPassos((p) => ({ ...p, em: p.em - 1 })) : undefined,
@@ -114,7 +155,7 @@ export function App() {
   return (
     <>
     <AppShell
-      contentPadding={0} hiddenRegions={lateral ? [] : ['sideNav']}
+      contentPadding={0} hiddenRegions={lateral && !cheia ? [] : ['sideNav']}
       sideNav={
         <SideNav
           resizable={{ defaultWidth: 256, minWidth: 220, maxWidth: 360 }}
@@ -154,8 +195,8 @@ export function App() {
         </VStack>
       ) : (
         <VStack height="100%">
-          <Topo titulo={TITULOS[tela]} voltar={() => irPara('conversa')} verQuadro={() => irPara('quadro')} retrato={retrato} pedir={pedir} editores={sistema?.editores ?? []}
-            semLateral={!lateral} painel={conversa ? painel : undefined} alternarPainel={() => setPainel((v) => !v)} />
+          <Topo titulo={TITULOS[tela]} voltar={() => irPara('conversa')} verQuadro={() => irPara('quadro')} verPrancheta={() => (mesaAberta ? fecharPrancheta() : abrirPrancheta())} prancheta={mesaAberta} retrato={retrato} pedir={pedir} editores={sistema?.editores ?? []}
+            semLateral={!lateral || cheia} painel={conversa ? painel : undefined} alternarPainel={() => setPainel((v) => !v)} />
           {retrato.problema ? <Banner container="section" status="error" title={retrato.problema} /> : null}
           {retrato.paraConferir.length ? (
             <Banner
@@ -171,7 +212,23 @@ export function App() {
           ) : null}
           <HStack style={{ flex: 1, minHeight: 0, position: 'relative' }}>
           <StackItem size="fill" style={{ minHeight: 0, minWidth: 0 }}>
-            {tela === 'conversa' ? <Conversa key={retrato.workspace.id} retrato={retrato} pedir={pedir} irPara={irPara} />
+            {tela === 'conversa' ? (
+              // A conversa e a prancheta ficam no mesmo lugar da árvore nos dois tamanhos: trocar não recarrega o editor.
+              <HStack height="100%" style={{ minHeight: 0 }}>
+                <VStack height="100%" width={mesaAberta ? (cheia ? naCheia : aoLado).size : '100%'} style={{ flexShrink: 0, minWidth: 0, maxWidth: mesaAberta ? 'calc(100% - 400px)' : undefined }}>
+                  <Conversa key={retrato.workspace.id} retrato={retrato} pedir={pedir} irPara={irPara} {...(mesaAberta && { vista, mesa })} />
+                </VStack>
+                {mesaAberta ? (
+                  <>
+                    <ResizeHandle hasDivider resizable={cheia ? naCheia : aoLado} label="Largura da conversa" />
+                    <StackItem size="fill" style={{ minWidth: 0 }}>
+                      <Prancheta key={retrato.workspace.id} abrir={prancheta!.desenho} vez={prancheta!.vez} trocar={(desenho) => abrirPrancheta(desenho)} retrato={retrato} pedir={pedir} irPara={irPara} aoVer={setVista} mesa={mesa}
+                        cheia={cheia} alternarCheia={larga ? () => setPrancheta((p) => p && { ...p, cheia: !p.cheia }) : undefined} fechar={fecharPrancheta} />
+                    </StackItem>
+                  </>
+                ) : null}
+              </HStack>
+            )
               : tela === 'quadro' ? <Quadro key={`${retrato.workspace.id}/${alvo}`} abrir={alvo} retrato={retrato} pedir={pedir} irAoArquiteto={() => irPara('conversa')} />
               : tela === 'arquitetura' ? <Arquitetura key={retrato.workspace.id} retrato={retrato} pedir={pedir} irAoArquiteto={() => irPara('conversa')} />
               : tela === 'artefatos' ? <Artefatos key={retrato.workspace.id} retrato={retrato} pedir={pedir} />

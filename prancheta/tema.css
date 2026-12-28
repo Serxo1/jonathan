@@ -1,0 +1,14 @@
+@import "tailwindcss";
+@theme inline {
+  --color-background: var(--fundo); --color-foreground: var(--texto);
+  --color-card: var(--superficie); --color-card-foreground: var(--texto);
+  --color-popover: var(--superficie); --color-popover-foreground: var(--texto);
+  --color-primary: var(--destaque); --color-primary-foreground: var(--sobre-destaque);
+  --color-secondary: var(--apoio); --color-secondary-foreground: var(--texto);
+  --color-muted: var(--apoio); --color-muted-foreground: var(--fraco);
+  --color-accent: var(--apoio); --color-accent-foreground: var(--texto);
+  --color-destructive: var(--erro); --color-success: var(--certo); --color-warning: var(--atencao);
+  --color-border: var(--fio); --color-input: var(--fio); --color-ring: var(--destaque);
+  --radius-sm: calc(var(--raio) * 0.6); --radius-md: calc(var(--raio) * 0.8); --radius-lg: var(--raio); --radius-xl: calc(var(--raio) * 1.4);
+  --font-title: var(--letra-titulo); --font-sans: var(--letra-corpo); --font-mono: var(--letra-mono);
+}

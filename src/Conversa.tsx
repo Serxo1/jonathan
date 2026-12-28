@@ -20,7 +20,10 @@ import { Escolha } from './Escolha.tsx';
 import { NomeModelo } from './Logo.tsx';
 import { CartaoResumo, Ideias } from './Entender.tsx';
 import { comIdeias, Perguntas, PerguntasFeitas } from './Perguntas.tsx';
-import { useState } from 'react';
+import { useState, type RefObject } from 'react';
+import { ehAparte, type Vista } from '../core/ordens.ts';
+import { NaConversa } from './Desenhos.tsx';
+import type { AcoesDaMesa } from './Prancheta.tsx';
 import { acharChave } from '../core/chaves.ts';
 import { AvisoChave } from './AvisoChave.tsx';
 import { api, chamadas, FASES } from './util.ts';
@@ -33,15 +36,21 @@ const SUGESTOES = [
   'O que eu deveria melhorar primeiro aqui?',
 ];
 
-export function Conversa({ retrato, pedir, irPara }: { retrato: Retrato; pedir: Pedir; irPara: IrPara }) {
+export function Conversa({ retrato, pedir, irPara, vista, mesa }: { retrato: Retrato; pedir: Pedir; irPara: IrPara; /** O desenho aberto ao lado. */ vista?: Vista; mesa?: RefObject<AcoesDaMesa | null> }) {
   const { workspace, estado, arquitetoPensando } = retrato;
   const pensa = retrato.quemPensa ?? 'arquiteto';
   const atividade = retrato.atividades.arquiteto ?? [];
   const ultima = estado.mensagens.at(-1)?.id;
 
   const ultimoResumo = estado.mensagens.findLast((m) => m.resumo)?.id;
-  const enviar = (texto: string, anexos: string[] = [], assim = false) => pedir(api.conversar(workspace.id, texto, anexos, PARA_PENSAR.some((p) => texto.startsWith(p)) ? 'facilitador' : undefined, assim));
-  const aberta = estado.mensagens.at(-1);
+  const enviar = async (texto: string, anexos: string[] = [], assim = false) => {
+    await mesa?.current?.gravar(); // o agente precisa ver o que a pessoa acabou de mexer
+    const foi = await pedir(api.conversar(workspace.id, texto, anexos, PARA_PENSAR.some((p) => texto.startsWith(p)) ? 'facilitador' : undefined, assim, vista));
+    if (foi && vista?.pedaco) mesa?.current?.soltar(); // o próximo pedido pode ser sobre outra coisa
+    return foi;
+  };
+  // Uma notícia da prancheta não esconde a pergunta que está esperando resposta.
+  const aberta = estado.mensagens.findLast((m) => !ehAparte(m));
   /** Respostas às perguntas que pararam porque parecem ter uma chave. */
   const [resposta, setResposta] = useState({ de: '', texto: '' });
   const responder = async (texto: string) => { if (acharChave(texto)) { setResposta({ de: aberta?.id ?? '', texto }); return false; } setResposta({ de: '', texto: '' }); return enviar(texto); };
@@ -72,7 +81,8 @@ export function Conversa({ retrato, pedir, irPara }: { retrato: Retrato; pedir: 
             ) : null}
             {resposta.texto && resposta.de === aberta?.id ? <VStack width="100%" maxWidth={820} style={{ marginInline: 'auto' }}><AvisoChave texto={resposta.texto} enviar={() => { const { texto } = resposta; setResposta({ de: '', texto: '' }); void enviar(texto, [], true); }} /></VStack> : null}
             <FaltaChave retrato={retrato} pedir={pedir} irPara={irPara} />
-            <Campo retrato={retrato} pedir={pedir} enviar={enviar} irPara={irPara} />
+            {vista?.pedaco ? <HStack width="100%" maxWidth={820} style={{ marginInline: 'auto' }}><Token label={`Só em: ${vista.pedaco.nome}`} onRemove={() => mesa?.current?.soltar()} /></HStack> : null}
+            <Campo dica={vista ? 'Peça uma mudança ou converse' : undefined} retrato={retrato} pedir={pedir} enviar={enviar} irPara={irPara} />
           </VStack>
         }
         emptyState={
@@ -85,7 +95,10 @@ export function Conversa({ retrato, pedir, irPara }: { retrato: Retrato; pedir: 
         {estado.mensagens.length ? (
           <ChatMessageList isStreaming={arquitetoPensando} style={{ width: '100%', maxWidth: 820, marginInline: 'auto' }}>
             {estado.mensagens.map((m) => m.autor === 'app' ? (
-              <ChatSystemMessage key={m.id}>{m.texto.split(/\n| Olhe o projeto como está| O app rodou no conjunto/)[0]}</ChatSystemMessage>
+              <VStack key={m.id} gap={3}>
+                <ChatSystemMessage>{m.texto.split(/\n| Olhe o projeto como está| O app rodou no conjunto/)[0]}</ChatSystemMessage>
+                {m.plano?.criadas ? <Andamento plano={m.plano} retrato={retrato} pedir={pedir} irPara={irPara} /> : m.plano?.estado === 'proposto' ? <CartaoPlano m={m} aoAprovar={() => void pedir(api.aprovarPlano(workspace.id, m.id))} /> : null}
+              </VStack>
             ) : m.autor === 'usuario' ? (
               <ChatMessage key={m.id} sender="user">
                 <ChatMessageBubble>
@@ -105,6 +118,7 @@ export function Conversa({ retrato, pedir, irPara }: { retrato: Retrato; pedir: 
                       <Markdown density="compact" headingLevelStart={3}>{m.texto}</Markdown>
                       {m.diagnostico ? <CartaoDiagnostico d={m.diagnostico} /> : null}
                       {m.artefatos?.length ? <HStack gap={3} vAlign="center"><Text color="secondary">{m.artefatos.length === 1 ? 'Fiz uma peça para você ver.' : `Fiz ${m.artefatos.length} peças para você ver.`}</Text><Button size="sm" label="Ver artefatos" onClick={() => irPara('artefatos')} /></HStack> : null}
+                      {m.desenho ? <NaConversa m={m} retrato={retrato} irPara={irPara} /> : null}
                       {m.arquiteturaMudou ? <HStack gap={3} vAlign="center"><Text color="secondary">Atualizei o desenho do sistema.</Text><Button size="sm" label="Ver arquitetura" onClick={() => irPara('arquitetura')} /></HStack> : null}
                       {m.perguntas?.length && m.id !== ultima ? <PerguntasFeitas perguntas={m.perguntas} /> : null}
                       {m.ideias?.length ? <Ideias ideias={m.ideias} /> : null}
@@ -119,8 +133,8 @@ export function Conversa({ retrato, pedir, irPara }: { retrato: Retrato; pedir: 
               </ChatMessage>
             ))}
             {arquitetoPensando ? (
-              <ChatMessage sender="assistant" name={pensa === 'facilitador' ? 'Facilitador' : 'Arquiteto'} avatar={<Avatar nome={pensa} humor="trabalhando" tamanho={32} />}>
-                <HStack gap={2} vAlign="center"><Spinner size="sm" aria-label="Trabalhando" /><Text color="secondary">{pensa === 'facilitador' ? 'Pensando na sua ideia' : 'Lendo o projeto e pesquisando'}</Text></HStack>
+              <ChatMessage sender="assistant" name={pensa === 'facilitador' ? 'Facilitador' : 'Arquiteto'} avatar={<Avatar nome={pensa === 'prancheta' ? 'arquiteto' : pensa} humor="trabalhando" tamanho={32} />}>
+                <HStack gap={2} vAlign="center"><Spinner size="sm" aria-label="Trabalhando" /><Text color="secondary">{pensa === 'facilitador' ? 'Pensando na sua ideia' : pensa === 'prancheta' ? 'Entendendo o pedido' : 'Lendo o projeto e pesquisando'}</Text></HStack>
                 {atividade.length ? <ChatToolCalls calls={chamadas(atividade, true)} /> : null}
               </ChatMessage>
             ) : null}

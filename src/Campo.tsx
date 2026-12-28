@@ -31,7 +31,7 @@ const MODOS: Record<Autonomia, [string, string]> = {
 };
 
 /** Onde a pessoa escreve. Os controles que mudam o que acontece ao enviar ficam aqui, perto do botão. */
-export function Campo({ retrato, pedir, enviar, irPara }: { retrato: Retrato; pedir: Pedir; enviar: (texto: string, anexos: string[], assim?: boolean) => Promise<boolean>; irPara: IrPara }) {
+export function Campo({ retrato, pedir, enviar, irPara, dica }: { dica?: string; retrato: Retrato; pedir: Pedir; enviar: (texto: string, anexos: string[], assim?: boolean) => Promise<boolean>; irPara: IrPara }) {
   const { workspace, arquitetoPensando, config, maquina } = retrato;
   const [rascunho, setRascunho] = useRascunho(workspace.id);
   const [anexos, setAnexos] = useAnexos(workspace.id);
@@ -77,7 +77,7 @@ export function Campo({ retrato, pedir, enviar, irPara }: { retrato: Retrato; pe
         className="campo" density="compact"
         value={rascunho} onChange={setRascunho} onSubmit={(t) => mandar(t)}
         isStopShown={arquitetoPensando} onStop={() => void pedir(api.pararConversa(workspace.id))}
-        placeholder="Peça algo ou digite / para ver os comandos"
+        placeholder={dica ?? 'Peça algo ou digite / para ver os comandos'}
         drawer={anexos.length ? <HStack gap={2} wrap="wrap" paddingBlock={2}>{anexos.map((a) => <Token key={a} label={nomeDoAnexo(a)} onRemove={() => setAnexos((v) => v.filter((x) => x !== a))} />)}</HStack> : undefined}
         sendButton={<></>}
         input={
@@ -102,7 +102,7 @@ export function Campo({ retrato, pedir, enviar, irPara }: { retrato: Retrato; pe
           </DropdownMenuRadioGroup>
         </DropdownMenu>
         {maquina ? (
-          <DropdownMenu button={{ label: `Uso do Mac: ${RITMOS[maquina.ritmo][0].toLowerCase()}`, size: 'sm', variant: 'ghost', tooltip: 'Quanto do computador os agentes podem ocupar', icon: <Icon icon={CpuChipIcon} size="sm" /> }} placement="above" alignment="end" menuWidth={300}>
+          <DropdownMenu button={{ label: dica ? RITMOS[maquina.ritmo][0] : `Uso do Mac: ${RITMOS[maquina.ritmo][0].toLowerCase()}`, size: 'sm', variant: 'ghost', tooltip: 'Quanto do computador os agentes podem ocupar', icon: <Icon icon={CpuChipIcon} size="sm" /> }} placement="above" alignment="end" menuWidth={300}>
             <DropdownMenuRadioGroup label="Uso do computador" value={maquina.ritmo} onChange={(v) => void pedir(api.definirRitmo(v as Ritmo))}>
               {(['leve', 'equilibrado', 'maximo'] as const).map((r) => <DropdownMenuRadioItem key={r} value={r} label={RITMOS[r][0]} description={RITMOS[r][1]} />)}
             </DropdownMenuRadioGroup>

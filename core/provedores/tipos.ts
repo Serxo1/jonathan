@@ -1,3 +1,4 @@
+import type { Uso } from '../precos.ts';
 import type { Atividade, EstadoCota, IdProvedor } from '../tipos.ts';
 
 export interface Pedido {
@@ -21,6 +22,8 @@ export interface Pedido {
   aoAlterar: (arquivo: string) => void;
   aoAgir: (a: Atividade) => void;
   aoSaberCota: (c: EstadoCota) => void;
+  /** Chamado no fim, inclusive quando a resposta não serve: os tokens já foram. */
+  aoGastar?: (u: Uso) => void;
 }
 
 export interface Resposta { dados: unknown }

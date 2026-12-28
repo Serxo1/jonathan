@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { relative } from 'node:path';
 import { promisify } from 'node:util';
+import { janelasDoClaude, restanteDe } from '../cotas.ts';
 import { DOMINIOS } from '../dominios.ts';
 import { caminhosDeBusca, ErroProvedor, rodarNdjson } from '../processo.ts';
 import type { Pedido, Provedor, Resposta } from './tipos.ts';
@@ -93,10 +94,13 @@ async function executar(caminho: string, p: Pedido): Promise<Resposta> {
         const info = d.rate_limit_info ?? {};
         const liberaEm = info.resetsAt ? info.resetsAt * 1000 : undefined;
         if (info.status === 'rejected') bloqueio = { liberaEm };
-        const usos = Object.values(info.unifiedWindows ?? {}).map((j: any) => j?.utilization).filter((n) => typeof n === 'number');
-        p.aoSaberCota({ grupo: 'claude', restante: usos.length ? Math.max(0, 1 - Math.max(...usos)) : undefined });
+        const janelas = janelasDoClaude(info.unifiedWindows);
+        p.aoSaberCota({ grupo: 'claude', ...(janelas.length && { janelas, restante: restanteDe(janelas) }) });
       } else if (d.type === 'result') {
         final = d;
+        const usos: any[] = Object.values(d.modelUsage ?? {});
+        const soma = (k: string) => usos.reduce((n, u) => n + (Number(u?.[k]) || 0), 0);
+        if (usos.length) p.aoGastar?.({ entrada: soma('inputTokens'), cacheLido: soma('cacheReadInputTokens'), cacheEscrito: soma('cacheCreationInputTokens'), saida: soma('outputTokens'), usd: d.total_cost_usd });
         return true;
       }
       return false;

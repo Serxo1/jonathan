@@ -1,3 +1,4 @@
+import { janelasDoAgy } from './cotas.ts';
 import type { EstadoCota, Familia, OpcaoModelo, TabelaModelos, TipoTarefa } from './tipos.ts';
 
 const c = (modelo: string, esforco?: OpcaoModelo['esforco']): OpcaoModelo => ({ provedor: 'claude', modelo, familia: 'claude', cota: 'claude', ...(esforco && { esforco }) });
@@ -27,11 +28,14 @@ export const TABELA_PADRAO: TabelaModelos = {
 export class Roteador {
   tabela: TabelaModelos;
   cotas = new Map<string, EstadoCota>();
+  /** Chamado a cada leitura nova, para a tela acompanhar. */
+  aoMudar?: () => void;
   versoes: Record<string, string> = { ...VERSOES_CONHECIDAS };
   constructor(tabela: TabelaModelos = TABELA_PADRAO) { this.tabela = tabela; }
 
   anotarCota(nova: EstadoCota) {
     this.cotas.set(nova.grupo, { ...this.cotas.get(nova.grupo), ...nova });
+    this.aoMudar?.();
   }
   /** Sem horário informado, tenta o grupo de novo em 15 minutos. */
   esgotar(grupo: string, liberaEm?: number, agora = Date.now()) {
@@ -63,6 +67,7 @@ export function cotasDoAgy(json: any): EstadoCota[] {
     const vazios = baldes.filter((b: any) => b.remaining_fraction <= 0.005).map((b: any) => Date.parse(b.reset_time)).filter(Number.isFinite);
     return {
       grupo: /gemini/i.test(grupo.name) ? 'agy-gemini' : 'agy-3p',
+      janelas: janelasDoAgy(baldes),
       restante: baldes.length ? Math.min(...baldes.map((b: any) => b.remaining_fraction)) : undefined,
       // Sem balde vazio a chave não existe, para não apagar um bloqueio que a própria CLI acabou de informar.
       ...(vazios.length && { esgotadaAte: Math.max(...vazios) }),

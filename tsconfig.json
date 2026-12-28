@@ -4,5 +4,5 @@
     "jsx": "react-jsx", "strict": true, "noEmit": true, "allowImportingTsExtensions": true, "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true, "skipLibCheck": true, "noUnusedLocals": true, "types": ["node", "vite/client"]
   },
-  "include": ["core", "electron", "src", "tests", "electron.vite.config.ts"]
+  "include": ["core", "electron", "src", "tests", "prancheta", "electron.vite.config.ts"]
 }

@@ -3,11 +3,13 @@ import { Icon } from '@astryxdesign/core/Icon';
 import { LayoutPanel, VStack } from '@astryxdesign/core/Layout';
 import { List, ListItem } from '@astryxdesign/core/List';
 import { Text } from '@astryxdesign/core/Text';
-import { BookOpenIcon, CloudIcon, CodeBracketSquareIcon, ComputerDesktopIcon, CubeTransparentIcon, DocumentTextIcon, FolderIcon, PhotoIcon, PuzzlePieceIcon, ScaleIcon, ShareIcon, ShieldCheckIcon, WindowIcon } from '@heroicons/react/24/outline';
+import { BookOpenIcon, CloudIcon, CodeBracketSquareIcon, ComputerDesktopIcon, CubeTransparentIcon, CurrencyDollarIcon, DocumentTextIcon, FolderIcon, PaintBrushIcon, PhotoIcon, PuzzlePieceIcon, ScaleIcon, ShareIcon, ShieldCheckIcon, WindowIcon } from '@heroicons/react/24/outline';
 import type { ReactNode } from 'react';
 import type { Artefato, Retrato } from '../core/tipos.ts';
 import type { IrPara, Pedir } from './App.tsx';
 import { Avatar } from './Avatar.tsx';
+import { tokensDe } from '../core/precos.ts';
+import { ComGasto, dolares, gastoDoProjeto, tokens } from './Gasto.tsx';
 import { responsavel } from './Cursores.tsx';
 import { api } from './util.ts';
 
@@ -27,6 +29,7 @@ export function Painel({ retrato, pedir, irPara }: { retrato: Retrato; pedir: Pe
   // Os testes tiram muitas fotos; uma linha basta para elas.
   const pecas = artefatos.filter((a) => a.autor !== 'testador');
   const fotos = artefatos.length - pecas.length;
+  const gasto = gastoDoProjeto(estado);
   const conta = (n: number) => <Text type="supporting" color="secondary" hasTabularNumbers>{n}</Text>;
   return (
     <LayoutPanel className="painel" width={272} padding={4} hasDivider label="Resumo do projeto">
@@ -35,6 +38,7 @@ export function Painel({ retrato, pedir, irPara }: { retrato: Retrato; pedir: Pe
           <ListItem startContent={linha(FolderIcon)} label={<Text maxLines={1}>{workspace.nome}</Text>} onClick={() => void pedir(api.abrirPasta(workspace.id))} />
           <ListItem startContent={linha(CodeBracketSquareIcon)} label={<Text maxLines={1}>{git.usa ? git.branch ?? 'Sem branch' : 'Sem Git'}</Text>} endContent={git.usa && git.limpo === false ? <Text type="supporting" color="secondary">sem commit</Text> : undefined} onClick={() => irPara('ajustes', 'projeto')} />
           <ListItem startContent={linha(CloudIcon)} label={<Text maxLines={1}>{git.github ?? 'Fora do GitHub'}</Text>} onClick={() => irPara('ajustes', 'projeto')} />
+          {gasto ? <ListItem startContent={linha(CurrencyDollarIcon)} label={<ComGasto gasto={gasto} estado={estado}><Text maxLines={1} hasTabularNumbers>{`${dolares(gasto.usd)} pela API`}</Text></ComGasto>} endContent={<Text type="supporting" color="secondary" hasTabularNumbers>{tokens(tokensDe(gasto)).replace(' tokens', '')}</Text>} /> : null}
         </Bloco>
         <Divider />
         {ativas.length ? (
@@ -64,6 +68,14 @@ export function Painel({ retrato, pedir, irPara }: { retrato: Retrato; pedir: Pe
           <ListItem startContent={linha(ShieldCheckIcon)} label="Travas" endContent={conta(travas.length)} onClick={() => irPara('ajustes', 'memoria')} />
           <ListItem startContent={linha(PuzzlePieceIcon)} label="Skills" endContent={conta(skills.length)} onClick={() => irPara('ajustes', 'equipe')} />
         </Bloco>
+        {estado.desenhos?.length ? (
+          <>
+            <Divider />
+            <Bloco titulo="Prancheta">
+              {[...estado.desenhos].reverse().slice(0, 4).map((d) => <ListItem key={d.id} startContent={linha(PaintBrushIcon)} label={<Text maxLines={1}>{d.titulo}</Text>} endContent={<Text type="supporting" color="secondary">{d.estado === 'criando' ? 'desenhando' : d.estado === 'aprovado' ? 'aprovado' : ''}</Text>} onClick={() => irPara('prancheta', d.id)} />)}
+            </Bloco>
+          </>
+        ) : null}
         {artefatos.length ? (
           <>
             <Divider />

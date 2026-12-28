@@ -14,7 +14,10 @@ const CSP_IMAGEM = "default-src 'none'; style-src 'unsafe-inline'; img-src data:
 
 /** Precisa ser chamado antes de o app ficar pronto. */
 export function registrarEsquema() {
-  protocol.registerSchemesAsPrivileged([{ scheme: 'artefato', privileges: { standard: true, secure: true } }]);
+  protocol.registerSchemesAsPrivileged([
+    { scheme: 'artefato', privileges: { standard: true, secure: true } },
+    { scheme: 'prancheta', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  ]);
 }
 
 const nada = (status = 404) => new Response(null, { status, headers: { 'X-Content-Type-Options': 'nosniff' } });
@@ -56,11 +59,11 @@ function responder(pedido: Request, achar: Achar): Response {
   } catch { return nada(); }
 }
 
-const deArtefato = (f: WebFrameMain | null | undefined): boolean => !!f && (f.url.startsWith('artefato:') || deArtefato(f.parent));
+const deArtefato = (f: WebFrameMain | null | undefined): boolean => !!f && (/^(artefato|prancheta):/.test(f.url) || deArtefato(f.parent));
 
 /**
  * O CSP não impede a página de navegar o próprio quadro para um site e levar dados na URL.
- * Quem está num artefato não navega para lugar nenhum; o app continua trocando o `src` do iframe.
+ * Quem está num artefato ou na prancheta não navega para lugar nenhum; o app continua trocando o `src` do iframe.
  */
 function cercar(wc: WebContents) {
   wc.on('will-frame-navigate', (e) => {

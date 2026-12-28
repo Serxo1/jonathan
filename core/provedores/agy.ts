@@ -61,6 +61,8 @@ async function executar(caminho: string, p: Pedido): Promise<Resposta> {
         else if (/write|edit|replace|create/.test(nome) && typeof alvo === 'string' && alvo.startsWith(p.cwd + '/')) p.aoAlterar(relative(p.cwd, alvo));
       } else if (d.event === 'result') {
         final = d.result;
+        const u = d.result?.usage;
+        if (u) p.aoGastar?.({ entrada: u.input_tokens, cacheLido: u.cache_read_tokens, cacheEscrito: 0, saida: u.output_tokens });
         return true;
       }
       return false;

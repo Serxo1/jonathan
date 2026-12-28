@@ -1,3 +1,5 @@
+import type { Vista } from './ordens.ts';
+import type { TelaNaPrancheta } from './prancheta.ts';
 import type { AoVivo, Autonomia, ConfigProjeto, Diferenca, EstadoCofre, EstadoCota, EstadoProvedor, EstadoSetup, ListaMaquinas, Memoria, NovoSegredo, Retrato, Ritmo, TabelaModelos, Verificacao, Workspace } from './tipos.ts';
 
 /** O que a interface pode pedir ao processo principal. Nada além disto atravessa a ponte. */
@@ -8,7 +10,7 @@ export interface Api {
   abrir(id: string): Promise<Retrato>;
   // arquiteto
   /** O app decide quem responde; `para` força (ex.: pular direto para o plano). */
-  conversar(id: string, texto: string, anexos?: string[], para?: 'arquiteto' | 'facilitador', /** A pessoa viu o aviso e disse que não é uma chave. */ assim?: boolean): Promise<void>;
+  conversar(id: string, texto: string, anexos?: string[], para?: 'arquiteto' | 'facilitador', /** A pessoa viu o aviso e disse que não é uma chave. */ assim?: boolean, /** O que está aberto na prancheta ao lado. */ vista?: Vista): Promise<void>;
   /** Copia um arquivo para dentro do projeto e devolve o caminho que os agentes leem. */
   anexar(id: string, nome: string, dados: Uint8Array, assim?: boolean): Promise<string>;
   /** Guarda a conversa em um arquivo e começa outra. */
@@ -51,6 +53,18 @@ export interface Api {
   recusarPedido(id: string, pedido: string): Promise<void>;
   /** Volta a deixar os agentes pedirem o que foi dispensado. */
   reabrirPedido(id: string, pedido: string): Promise<void>;
+  // prancheta
+  telasDoDesenho(id: string, desenho: string): Promise<TelaNaPrancheta[]>;
+  /** O que a pessoa mudou com a mão. */
+  editarDesenho(id: string, desenho: string, tela: string, jsx: string): Promise<void>;
+  /** Miniatura de uma versão, como data:. */
+  fotoDoDesenho(id: string, desenho: string, versao: string): Promise<string | null>;
+  voltarDesenho(id: string, desenho: string, versao: string): Promise<void>;
+  refazerDesenho(id: string, desenho: string, versao: string): Promise<void>;
+  pararDesenho(id: string, desenho: string): Promise<void>;
+  removerDesenho(id: string, desenho: string): Promise<void>;
+  /** Leva o desenho escolhido ao quadro como tarefa de tela. */
+  aprovarDesenho(id: string, desenho: string, versao: string): Promise<void>;
   // memória e travas
   aceitarMemoria(id: string, alcance: Memoria['alcance'], memoria: string): Promise<void>;
   removerMemoria(id: string, alcance: Memoria['alcance'], memoria: string): Promise<void>;
@@ -83,7 +97,8 @@ export const METODOS = [
   'pausar', 'tentarDeNovo', 'aceitarAssim', 'cancelar', 'iniciarGit', 'configurar', 'sugerirVerificacoes', 'verDiferenca', 'entregarPlano', 'descartarPlano',
   'lerArtefato', 'mostrarArtefato', 'removerArtefato', 'aceitarMemoria', 'removerMemoria', 'aceitarTrava', 'removerTrava', 'removerRoteiro', 'definirRitmo',
   'escolherModo', 'aceitarEquipe', 'mostrarAgente', 'mostrarArquivo', 'sistema', 'maquinas', 'avaliarModelos', 'pararAvaliacao', 'provaVisual', 'aplicarProposta', 'mostrarModelos',
+  'telasDoDesenho', 'editarDesenho', 'fotoDoDesenho', 'voltarDesenho', 'refazerDesenho', 'pararDesenho', 'removerDesenho', 'aprovarDesenho',
   'cofre', 'guardarSegredo', 'removerSegredo', 'recusarPedido', 'reabrirPedido',
 ] as const satisfies readonly Metodo[];
 
-export type Ponte = Api & { aoMudar(fn: (r: Retrato) => void): () => void; aoVivo(fn: (v: AoVivo) => void): () => void; aoMudarCofre(fn: (c: EstadoCofre) => void): () => void; aoMudarSetup(fn: (s: EstadoSetup) => void): () => void };
+export type Ponte = Api & { aoMudar(fn: (r: Retrato) => void): () => void; aoVivo(fn: (v: AoVivo) => void): () => void; aoMudarCotas(fn: (c: EstadoCota[]) => void): () => void; aoMudarCofre(fn: (c: EstadoCofre) => void): () => void; aoMudarSetup(fn: (s: EstadoSetup) => void): () => void };

@@ -6,6 +6,7 @@ import { Heading, Text } from '@astryxdesign/core/Text';
 import type { Retrato, Workspace } from '../core/tipos.ts';
 import { Avatar } from './Avatar.tsx';
 import { responsavel } from './Cursores.tsx';
+import { dolares, gastoDoProjeto } from './Gasto.tsx';
 import { Etapas } from './Etapas.tsx';
 import { doProjeto, Ponto } from './Sinal.tsx';
 import { situacao } from './Topo.tsx';
@@ -41,6 +42,7 @@ export function Geral({ lista, retratos, abrir, novo }: { lista: Workspace[]; re
                     <Text type="supporting" color="secondary" maxLines={1}>{!r ? 'Não consegui ler esta pasta' : s?.texto ?? (r.estado.mensagens.length ? situacao(r).texto : 'Ainda sem conversa')}</Text>
                     {ultima ? <Text type="supporting" maxLines={2}>{limpar(ultima.texto).slice(0, 220)}</Text> : null}
                     {r?.estado.mensagens.length ? <Etapas compacto retrato={r} /> : null}
+                    {r && gastoDoProjeto(r.estado) ? <Text type="supporting" color="secondary" hasTabularNumbers>{`${dolares(gastoDoProjeto(r.estado)!.usd)} pela API`}</Text> : null}
                     {ativos.length ? <HStack gap={1}>{ativos.slice(0, 6).map((t) => { const q = responsavel(t); return <Avatar key={t.id} nome={q.nome} familia={q.familia} humor="trabalhando" tamanho={24} rotulo={`${q.nome}: ${t.titulo}`} />; })}</HStack> : null}
                   </VStack>
                 </ClickableCard>

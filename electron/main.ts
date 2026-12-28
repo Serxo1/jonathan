@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { METODOS, type Api } from '../core/api.ts';
 import { acharChave } from '../core/chaves.ts';
 import { Cofre } from '../core/cofre.ts';
+import { cotasGuardadas } from '../core/cotas.ts';
 import { Executor } from '../core/executor.ts';
 import { gravar, lerJson } from '../core/loja.ts';
 import { cotasDoAgy, Roteador, TABELA_PADRAO } from '../core/modelos.ts';
@@ -27,6 +28,8 @@ import { encerrarServidores, subirServidor } from '../core/servidor.ts';
 import { encerrarVerificacoes } from '../core/verificacoes.ts';
 import { Artefatos } from '../core/artefatos.ts';
 import { abrirPagina } from './navegador.ts';
+import type { Vista } from '../core/ordens.ts';
+import { medidor, servirPrancheta } from './prancheta.ts';
 import { registrarEsquema, servirArtefatos } from './protocolo.ts';
 
 const rodar = promisify(execFile);
@@ -45,6 +48,16 @@ let janela: BrowserWindow | null = null;
 let workspaces: Workspace[] = [];
 const motores = new Map<string, Motor>();
 const roteador = new Roteador();
+try { for (const c of cotasGuardadas(lerJson(dados('cotas.json')))) roteador.anotarCota(c); } catch { /* sem leitura anterior */ }
+let avisoDeCota: NodeJS.Timeout | undefined;
+roteador.aoMudar = () => {
+  avisoDeCota ??= setTimeout(() => {
+    avisoDeCota = undefined;
+    const cotas = [...roteador.cotas.values()];
+    try { gravar(dados('cotas.json'), JSON.stringify(cotas)); } catch { /* só serve para a próxima abertura */ }
+    janela?.webContents.send('cotas', cotas);
+  }, 500);
+};
 const executor = new Executor({ claude, agy }, roteador);
 interface Preferencias { ritmo?: Ritmo; memoriasAceitas: Record<string, string> }
 const preferencias: Preferencias = (() => {
@@ -149,7 +162,7 @@ function motor(id: unknown): Motor {
   if (!w) throw new Error('Workspace não encontrado.');
   let m = motores.get(w.id);
   if (!m) {
-    m = new Motor(w, { executor, recursos, equipeInicial: EQUIPE, dados: app.getPath('userData'), pessoais, avisar: (r) => janela?.webContents.send('mudou', r), abrirPagina, aoVivo, notificar, cofre, ponte });
+    m = new Motor(w, { executor, recursos, equipeInicial: EQUIPE, dados: app.getPath('userData'), pessoais, avisar: (r) => janela?.webContents.send('mudou', r), abrirPagina, aoVivo, notificar, cofre, ponte, medidor });
     motores.set(w.id, m);
   }
   return m;
@@ -192,10 +205,15 @@ const api: { [K in keyof Api]: (...args: unknown[]) => unknown } = {
   },
   abrir: async (id) => { const m = motor(id); await m.pronto; return m.retrato(); },
   // A leitura de cota corre em paralelo: esperar por ela deixaria a tela sem resposta.
-  async conversar(id, t, anexos, para, assim) {
+  async conversar(id, t, anexos, para, assim, v: any) {
+    const p = v?.pedaco;
+    const vista: Vista | undefined = v && typeof v === 'object' ? {
+      desenho: texto(v.desenho, 20), ...(typeof v.versao === 'string' && { versao: texto(v.versao, 20) }),
+      ...(p && Array.isArray(p.caminho) && p.caminho.length <= 60 && p.caminho.every((n: unknown) => Number.isInteger(n) && (n as number) >= 0) && { pedaco: { tela: texto(p.tela, 40), nome: texto(p.nome, 500), caminho: p.caminho as number[] } }),
+    } : undefined;
     preparar();
     const m = motor(id);
-    await m.conversar(await semChaves(texto(t), assim), 'usuario', Array.isArray(anexos) ? anexos.slice(0, 20).map((a) => texto(a, 300)) : [], para === 'arquiteto' || para === 'facilitador' ? para : undefined);
+    await m.conversar(await semChaves(texto(t), assim), 'usuario', Array.isArray(anexos) ? anexos.slice(0, 20).map((a) => texto(a, 300)) : [], para === 'arquiteto' || para === 'facilitador' ? para : undefined, vista);
     void m.talvezProporEquipe().catch(() => { /* a equipe inicial dá conta */ });
   },
   async anexar(id, nome, bytes, assim) {
@@ -256,6 +274,17 @@ const api: { [K in keyof Api]: (...args: unknown[]) => unknown } = {
   verDiferenca: (id, alvo) => motor(id).verDiferenca(alvoDaDiferenca(alvo)),
   entregarPlano: (id, p, como) => motor(id).entregarPlano(texto(p), como === 'pr' ? 'pr' : 'juntar'),
   descartarPlano: (id, p) => motor(id).descartarPlano(texto(p)),
+  telasDoDesenho: (id, d) => motor(id).telasDoDesenho(texto(d, 20)),
+  editarDesenho: (id, d, tela, jsx) => motor(id).editarDesenho(texto(d, 20), texto(tela, 40), texto(jsx, 600_000)),
+  async fotoDoDesenho(id, d, v) {
+    const png = await motor(id).fotoDoDesenho(texto(d, 20), texto(v, 20));
+    return png && `data:image/jpeg;base64,${nativeImage.createFromBuffer(Buffer.from(png)).resize({ width: 640 }).toJPEG(82).toString('base64')}`;
+  },
+  voltarDesenho: (id, d, v) => motor(id).voltarDesenho(texto(d, 20), texto(v, 20)),
+  refazerDesenho: (id, d, v) => { preparar(); motor(id).refazerDesenho(texto(d, 20), texto(v, 20)); },
+  pararDesenho: (id, d) => motor(id).pararDesenho(texto(d, 20)),
+  removerDesenho: (id, d) => motor(id).removerDesenho(texto(d, 20)),
+  aprovarDesenho: (id, d, v) => { preparar(); return motor(id).aprovarDesenho(texto(d, 20), texto(v, 20)); },
   aceitarMemoria: (id, alcance, m) => motor(id).aceitarMemoria(alcance === 'pessoal' ? 'pessoal' : 'projeto', texto(m)),
   removerMemoria: (id, alcance, m) => motor(id).removerMemoria(alcance === 'pessoal' ? 'pessoal' : 'projeto', texto(m)),
   aceitarTrava: (id, t) => motor(id).aceitarTrava(texto(t)),
@@ -363,7 +392,10 @@ void app.whenReady().then(() => {
       return achado ? { caminho: a.caminho(id), tipo: achado.tipo } : null;
     } catch { return null; }
   });
+  servirPrancheta(session.defaultSession);
   criarJanela();
+  // A leitura do Antigravity não gasta cota. A do Claude chega sozinha a cada uso.
+  setInterval(() => { if (janela?.isVisible()) void atualizarCotas(); }, 5 * 60_000).unref();
   app.on('activate', () => { if (!janela) criarJanela(); });
 });
 // Fechar a janela no Mac mantém os agentes trabalhando; sair do app encerra tudo.

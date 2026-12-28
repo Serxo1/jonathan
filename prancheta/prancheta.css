@@ -1,0 +1,11 @@
+html, body, #prancheta { margin: 0; height: 100%; overflow: hidden; }
+.prancheta { position: relative; height: 100%; font: 13px -apple-system, system-ui, sans-serif; color-scheme: light dark; }
+.superficie { width: 100%; height: 100%; outline: none; }
+.barra { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; padding: 5px; border-radius: 14px; background: light-dark(#fff, #2a2a2d); box-shadow: 0 1px 2px #0002, 0 8px 28px #0003; }
+.barra button { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 9px; background: none; color: light-dark(#3a3a3c, #d6d6d9); cursor: default; }
+.barra button:hover { background: light-dark(#0000000d, #ffffff14); }
+.barra button:focus-visible { outline: 2px solid light-dark(#0a7ea4, #62d2ee); }
+.barra button[aria-pressed='true'] { background: light-dark(#0b7a99, #62d2ee); color: light-dark(#fff, #10262c); }
+.barra i { width: 1px; height: 20px; margin: 0 4px; background: light-dark(#0002, #fff3); }
+/* Onde o editor recebe o teclado ao escrever em um texto: quem aparece é o desenho. */
+textarea { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; outline: 0; opacity: 0; resize: none; pointer-events: none; }

@@ -10,16 +10,21 @@ import { ESQUEMA_BRAINSTORM, ESQUEMA_EQUIPE, ESQUEMA_ESCOLHA, ESQUEMA_TRIAGEM, a
 import { avaliarTexto, baixarSkill, buscarMcps, buscarSkills, instalarSkill, limparTermo, listarOficiais, listarSkills, removerSkill, type Busca } from './catalogo.ts';
 import { SemModelo, type Executor } from './executor.ts';
 import { gravar, Loja } from './loja.ts';
-import { blocoVisual } from './especialistas.ts';
+import { blocoVisual, garantirFrontend } from './especialistas.ts';
+import { blocoDesenho, Estudio } from './estudio.ts';
+import { blocoPrancheta, conferirAtender, ehAparte, ESQUEMA_ATENDER, INSTRUCAO_PRANCHETA, pareceDesenho, promptAtender, type Ordem, type Vista } from './ordens.ts';
+import type { Medidor, Pedaco, TelaNaPrancheta } from './prancheta.ts';
+import { buscarFotos } from './imagens.ts';
 import { blocoDoCofre, conferirPedidos, EsperaCofre, ESQUEMA_PEDIDOS, type Cofre } from './cofre.ts';
 import type { Ponte } from './ponte.ts';
+import { somar } from './precos.ts';
 import { blocoDeMemoria, palavras, conferirAprendizados, ESQUEMA_APRENDIZADOS, Memorias, type Aprendizado } from './memoria.ts';
 import { CONFIG_PADRAO, Oficina, type Casa } from './oficina.ts';
 import { lerSinais } from './projeto.ts';
 import type { Pagina } from './roteiro.ts';
 import type { Recursos } from './recursos.ts';
 import { Travas } from './travas.ts';
-import type { Plano, PedidoCofre, PedidoSegredo, Agente, Atividade, Autonomia, ConfigProjeto, Diferenca, Estado, Familia, Memoria, Mensagem, PlanoEmCurso, ResultadoTarefa, Retrato, SkillEncontrada, SkillInstalada, Tarefa, Verificacao, Workspace } from './tipos.ts';
+import type { Gasto, Plano, PedidoCofre, PedidoSegredo, Agente, Atividade, Autonomia, ConfigProjeto, Diferenca, Estado, Familia, Memoria, Mensagem, PlanoEmCurso, ResultadoTarefa, Retrato, SkillEncontrada, SkillInstalada, Tarefa, Verificacao, Workspace } from './tipos.ts';
 import { sugerirVerificacoes, validarVerificacoes } from './verificacoes.ts';
 
 /** Quantas vezes uma tarefa espera a cota sozinha antes de pedir ajuda. */
@@ -116,6 +121,8 @@ export interface Contexto {
   aoVivo?: (projeto: string, tarefa: string, titulo: string, passo: string, png?: Uint8Array) => void;
   cofre?: Cofre;
   ponte?: Ponte;
+  /** Mede e fotografa o que os agentes desenham. Ausente fora do app. */
+  medidor?: Medidor;
   /** Avisa a pessoa mesmo com a janela fechada. */
   notificar?: (titulo: string, texto: string) => void;
 }
@@ -126,6 +133,8 @@ export class Motor {
   loja: Loja;
   estado: Estado;
   oficina: Oficina;
+  private estudio: Estudio | undefined;
+  private aprovando = new Set<string>();
   /** Resolve quando a primeira leitura do Git termina. */
   pronto: Promise<void>;
   private cx: Contexto;
@@ -133,7 +142,7 @@ export class Motor {
   private travas: Travas;
   private artefatos: Artefatos;
   private fazendo: string | undefined;
-  private quemPensa: 'arquiteto' | 'facilitador' = 'arquiteto';
+  private quemPensa: 'arquiteto' | 'facilitador' | 'prancheta' = 'arquiteto';
   private paraJulgar = new Set<string>();
   private julgando = false;
   private tentouEquipe = false;
@@ -155,7 +164,7 @@ export class Motor {
 
   constructor(workspace: Workspace, cx: Contexto) {
     this.workspace = workspace;
-    this.cx = cx;
+    this.cx = { ...cx, executor: cx.executor.contando((g, conta) => this.gastou(g, conta)) };
     this.loja = new Loja(workspace.pasta, join(cx.dados, 'estados', `${workspace.id}.json`));
     this.estado = this.loja.carregar();
     this.memorias = new Memorias(join(this.loja.pasta, 'memoria'), 'projeto', this.estado.memoriasAceitas ??= {});
@@ -170,7 +179,22 @@ export class Motor {
     // O que o arquiteto ou o crítico respondiam se perdeu com o app fechado.
     if (this.estado.missao?.situacao === 'planejando') this.estado.missao.situacao = 'parada';
     for (const p of planos) { p.verificando = false; p.entregando = false; }
-    this.oficina = new Oficina(workspace, cx.dados, this.casa(), cx.executor, cx.recursos);
+    this.oficina = new Oficina(workspace, cx.dados, this.casa(), this.cx.executor, cx.recursos);
+    if (cx.medidor) this.estudio = new Estudio({
+      executor: this.cx.executor, recursos: cx.recursos, medidor: cx.medidor, projeto: workspace.pasta, pasta: join(cx.dados, 'desenhos', workspace.id), estado: this.estado,
+      buscarFotos: async (pedidos, sinal) => {
+        const chave = cx.cofre?.doProjeto(workspace.id).find((x) => x.sites.includes('api.pexels.com')), aberta = chave && await cx.cofre!.abrir(chave.id, workspace.id);
+        const r = await buscarFotos(pedidos, join(cx.dados, 'desenhos', 'imagens'), sinal, aberta?.valor);
+        if (aberta) cx.cofre!.anotar({ em: new Date().toISOString(), id: aberta.id, nome: aberta.nome, projeto: workspace.id, destino: 'GET api.pexels.com', ok: r.falta !== 'chave' });
+        return r;
+      },
+      mudou: () => this.mudou(),
+      contar: (d, noticia, texto) => {
+        this.estado.mensagens.push({ id: randomUUID(), autor: 'arquiteto', em: new Date().toISOString(), texto, desenho: d.id, noticia, ...(noticia !== 'falhou' && { abre: true }) });
+        this.mudou();
+        if (noticia !== 'rascunho') this.cx.notificar?.(`${this.workspace.nome}: ${noticia === 'prontas' ? 'desenhos prontos' : noticia === 'mudou' ? 'desenho atualizado' : 'um desenho falhou'}`, texto.replace(/[*#`]/g, '').slice(0, 200));
+      },
+    });
     this.pronto = this.oficina.olharGit().then(() => { this.mudou(false); this.verPlanos(); }, () => {});
   }
 
@@ -255,6 +279,14 @@ export class Motor {
   private exigirEquipe() {
     this.disco = null;
     if (this.paraConferir.length) throw new Error('Confira e aceite os agentes e documentos deste projeto antes de continuar.');
+  }
+  private gastou(g: Gasto, conta?: string) {
+    if (this.fechado) return;
+    const t = conta ? this.estado.tarefas.find((x) => x.id === conta) : undefined;
+    if (t) t.gasto = somar(t.gasto, g);
+    else this.estado.gastoConversa = somar(this.estado.gastoConversa, g);
+    this.estado.gastoDesde ??= new Date().toISOString();
+    this.mudou();
   }
   private instrucoes(nome: string): string {
     const a = this.agentes.find((x) => x.nome === nome);
@@ -393,7 +425,7 @@ export class Motor {
     const m = this.estado.mensagens.find((x) => x.id === missao.esperaCofre);
     if (m && this.faltaDe(m).length) return;
     // Uma pergunta feita depois pode mudar o plano: ela vem primeiro.
-    const ultima = this.estado.mensagens.findLast((x) => x.autor === 'arquiteto' && !x.erro);
+    const ultima = this.estado.mensagens.findLast((x) => x.autor === 'arquiteto' && !x.erro && !ehAparte(x));
     if (ultima && ultima !== m && ultima.perguntas?.length) return;
     delete missao.esperaCofre;
     if (m?.plano?.estado === 'proposto') { missao.situacao = 'planejando'; void this.seguir(m.id); return; }
@@ -439,17 +471,30 @@ export class Motor {
   }
 
   /** `autor` app: o próprio Jonathan dando sequência. `para` força quem responde; sem ele, o app decide. */
-  async conversar(texto: string, autor: 'usuario' | 'app' = 'usuario', anexos: string[] = [], para?: 'arquiteto' | 'facilitador') {
+  async conversar(texto: string, autor: 'usuario' | 'app' = 'usuario', anexos: string[] = [], para?: 'arquiteto' | 'facilitador', vista?: Vista) {
     if (this.conversas.has('arquiteto')) throw new Error('O arquiteto ainda está respondendo.');
     if (!anexos.every((a) => this.loja.temAnexo(a))) throw new Error('Um dos anexos não está mais no projeto. Anexe de novo.');
     this.exigirEquipe();
     const sistema = this.instrucoes(ARQUITETO);
+    const rapido = autor === 'usuario' && !para && !!this.estudio && pareceDesenho(texto, vista);
+    if (rapido) {
+      const dela: Mensagem = { id: randomUUID(), autor, texto, em: new Date().toISOString(), ...(anexos.length && { anexos }) };
+      this.estado.mensagens.push(dela);
+      if (await this.atenderNaPrancheta(texto, anexos, vista)) {
+        dela.aparte = true;
+        this.mudou();
+        // O que esperou a conversa desocupar segue daqui.
+        if (this.estado.missao?.esperaCofre) this.verCofre(); else this.verMissao();
+        return;
+      }
+    }
+    const missaoAntes = this.estado.missao;
     // Uma resposta que falhou ou foi interrompida não conta: o pedido ainda é o primeiro.
     const primeira = !this.estado.mensagens.some((m) => m.autor !== 'usuario' && !m.erro);
     // Respostas ao facilitador e o atalho para o plano continuam o mesmo pedido.
     if (autor === 'usuario') this.estado.missao = this.estado.missao?.esperaCofre ? { ...this.estado.missao, pedido: `${this.estado.missao.pedido}\n\nDepois a pessoa disse: ${texto}`.slice(-6_000), situacao: 'planejando' }
       : this.estado.missao && (this.estado.conduz || para === 'arquiteto') ? { ...this.estado.missao, situacao: 'planejando' } : { pedido: texto, planos: 0, criticado: false, situacao: 'planejando' };
-    this.estado.mensagens.push({ id: randomUUID(), autor, texto, em: new Date().toISOString(), ...(anexos.length && { anexos }) });
+    if (!rapido) this.estado.mensagens.push({ id: randomUUID(), autor, texto, em: new Date().toISOString(), ...(anexos.length && { anexos }) });
     let resposta: Mensagem | undefined;
     const responder = (m: Partial<Mensagem> & { texto: string }) =>
       this.estado.mensagens.push({ id: randomUUID(), autor: 'arquiteto', em: new Date().toISOString(), ...m });
@@ -464,7 +509,7 @@ export class Motor {
         let vistos: unknown;
         const feito = await this.cx.executor.executar({
           tipo: 'arquitetura', sistema, esquema: esquemaArquiteto(nomes),
-          prompt: promptArquiteto(this.estado, this.equipe, lerSinais(this.workspace.pasta), this.loja.decisoes(), this.memoriaPara(texto), this.autonomo, this.blocoCofre()),
+          prompt: promptArquiteto(this.estado, this.equipe, lerSinais(this.workspace.pasta), this.loja.decisoes(), this.memoriaPara(texto), this.autonomo, this.blocoCofre(), this.estudio ? `${INSTRUCAO_PRANCHETA}\n\n${blocoPrancheta(this.estado.desenhos ?? [], vista)}` : ''),
           projeto: this.workspace.pasta, acesso: 'leitura', web: true, sinal,
           conferir: (d) => { const r = conferirResposta(d, nomes, this.dependiveis(), this.cx.equipeInicial, existsSync(join(this.workspace.pasta, 'DESIGN.md'))); novos = conferirAprendizados(d.aprendizados); vistos = d.artefatos; return r; },
           aoAgir: (a) => this.registrar(ARQUITETO, a),
@@ -484,9 +529,11 @@ export class Motor {
         this.pedirAoCofre(r.segredos, ARQUITETO);
         this.aprender(novos, 'conversa com o arquiteto');
         const artefatos = this.guardarArtefatos(vistos, ARQUITETO);
+        const feitas = this.cumprir(autor === 'app' ? r.prancheta.filter((o) => o.acao !== 'aprovar') : r.prancheta, anexos, vista);
         responder({
-          texto: r.resposta, modelo: feito.modelo, familia: feito.opcao.familia, provedor: feito.opcao.provedor,
+          texto: [r.resposta, ...feitas.problemas].join('\n\n'), modelo: feito.modelo, familia: feito.opcao.familia, provedor: feito.opcao.provedor,
           ...(artefatos.length && { artefatos }),
+          ...feitas.marca,
           ...(r.arquitetura && { arquiteturaMudou: true }),
           ...(r.diagnostico && { diagnostico: r.diagnostico }),
           ...(r.segredos.length && { segredos: r.segredos.map((p) => p.nome) }),
@@ -504,6 +551,12 @@ export class Motor {
       // Uma dúvida no meio da espera não cancela o plano que aguarda a chave.
       // Nem o começa sozinho: a pessoa pode ter desistido ou deixado uma pergunta aberta. O botão Continuar fica à mão.
       if (esperava && !resposta?.plano) { if (this.estado.missao) this.estado.missao.situacao = 'parada'; this.mudou(); }
+      // Quem escolhe o desenho é a pessoa, mesmo no modo autônomo. O que já estava em andamento continua de onde parou.
+      else if (resposta?.desenho && !resposta.plano && !resposta.perguntas?.length && !resposta.segredos?.length) {
+        if (missaoAntes) this.estado.missao = missaoAntes; else delete this.estado.missao;
+        this.mudou();
+        this.verMissao();
+      }
       else if (resposta) { delete this.estado.missao?.esperaCofre; void this.seguir(resposta.id); }
       else this.chamarPessoa(this.estado.mensagens.at(-1)?.texto ?? 'O arquiteto não respondeu.');
     }
@@ -534,6 +587,108 @@ export class Motor {
   lerArtefato(id: string) { return this.artefatos.ler(id); }
   caminhoDoArtefato(id: string) { return this.artefatos.caminho(id); }
   removerArtefato(id: string) { this.depois(() => this.artefatos.remover(id)); }
+
+  // ---------- prancheta ----------
+
+  private get prancheta(): Estudio {
+    if (!this.estudio) throw new Error('A prancheta só funciona dentro do app.');
+    return this.estudio;
+  }
+  fotoDoDesenho(id: string, versao: string) { return this.prancheta.foto(id, versao); }
+  /** Entende ordens sobre desenhos em segundos. Falso: o pedido é de outra coisa, e o arquiteto assume. */
+  private async atenderNaPrancheta(texto: string, anexos: string[], vista?: Vista): Promise<boolean> {
+    this.quemPensa = 'prancheta';
+    return this.conversa('arquiteto', ARQUITETO, async (sinal) => {
+      const dizer = (m: Partial<Mensagem> & { texto: string }) => { this.estado.mensagens.push({ id: randomUUID(), autor: 'arquiteto', em: new Date().toISOString(), aparte: true, ...m }); return true; };
+      try {
+        const feito = await this.cx.executor.executar({
+          tipo: 'simples', sistema: 'Você é o Jonathan. Entende pedidos sobre desenhos de tela e os transforma em ordens. Não usa ferramentas.', esquema: ESQUEMA_ATENDER,
+          prompt: promptAtender(texto, this.estado.desenhos ?? [], this.estado.mensagens.slice(0, -1), vista, anexos.length),
+          projeto: this.workspace.pasta, acesso: 'leitura', web: false, sinal: AbortSignal.any([sinal, AbortSignal.timeout(60_000)]), conferir: conferirAtender,
+        });
+        const r = feito.dados as ReturnType<typeof conferirAtender>;
+        if (!r.meu) return false;
+        const { marca, problemas } = this.cumprir(r.ordens, anexos, vista);
+        return dizer({ texto: [r.resposta || 'Certo.', ...problemas].join('\n\n'), modelo: feito.modelo, familia: feito.opcao.familia, provedor: feito.opcao.provedor, ...marca });
+      } catch { return sinal.aborted ? dizer({ texto: 'Resposta interrompida.', erro: true }) : false; }
+    });
+  }
+  /** Executa as ordens sem esperar os desenhos. O que não deu para começar volta em palavras. */
+  private cumprir(ordens: Ordem[], anexos: string[] = [], vista?: Vista): { marca: Pick<Mensagem, 'desenho' | 'abre'>; problemas: string[] } {
+    const marca: Pick<Mensagem, 'desenho' | 'abre'> = {}, problemas: string[] = [];
+    if (!this.estudio) return { marca, problemas };
+    for (const o of ordens) try {
+      if (o.acao === 'desenhar') { marca.desenho = this.estudio.desenhar(o.pedido, o.quantas, anexos); continue; }
+      const lista = this.estado.desenhos ?? [];
+      const d = lista.find((x) => x.id === o.desenho) ?? lista.find((x) => x.id === vista?.desenho) ?? lista.at(-1);
+      if (!d) { problemas.push('Ainda não há nenhum desenho neste projeto.'); continue; }
+      marca.desenho = d.id;
+      if (o.acao === 'mostrar') { marca.abre = true; continue; }
+      if (o.acao === 'parar') { this.estudio.parar(d.id); continue; }
+      // Construir é a única ordem que custa caro desfazer: sem saber exatamente qual, ele pergunta.
+      if (o.acao === 'aprovar') {
+        const certo = o.desenho ? o.desenho === d.id : d.id === vista?.desenho || lista.length === 1;
+        const alvo = o.versao || (d.id === vista?.desenho && vista.versao) || (d.versoes.length === 1 ? d.versoes[0]!.id : '');
+        if (!certo || !d.versoes.some((x) => x.id === alvo)) { problemas.push('Qual versão você quer que eu construa?'); continue; }
+        o.versao = alvo;
+      }
+      const v = d.versoes.find((x) => x.id === o.versao) ?? d.versoes.find((x) => d.id === vista?.desenho && x.id === vista.versao) ?? d.versoes.find((x) => x.id === d.escolhida) ?? d.versoes.find((x) => x.indicada) ?? d.versoes[0];
+      if (!v) { problemas.push(`As versões de ${d.titulo} ainda não começaram. Peça de novo quando elas aparecerem.`); continue; }
+      if (o.acao === 'desfazer') this.estudio.voltar(d.id, v.id);
+      else if (o.acao === 'aprovar') {
+        void this.aprovarDesenho(d.id, v.id).catch((e: Error) => {
+          this.estado.mensagens.push({ id: randomUUID(), autor: 'arquiteto', em: new Date().toISOString(), texto: `Não consegui levar **${v.nome}** para construção: ${e.message}`, desenho: d.id, noticia: 'falhou' });
+          this.mudou();
+        });
+      } else {
+        const pedaco = o.noPedaco && vista?.pedaco?.tela.startsWith(`${v.id}/`) && vista.desenho === d.id ? vista.pedaco : undefined;
+        this.estudio.ajustar(d.id, v.id, o.pedido, pedaco, Object.fromEntries(anexos.map((a, i) => [`referencia-${i + 1}${/\.\w+$/.exec(a)![0]}`, readFileSync(join(this.workspace.pasta, a))])));
+      }
+    } catch (e) { problemas.push((e as Error).message); }
+    return { marca, problemas };
+  }
+  desenhar(pedido: string, quantas: number): string { this.exigirEquipe(); return this.prancheta.desenhar(pedido, quantas); }
+  telasDoDesenho(id: string): TelaNaPrancheta[] { return this.prancheta.telas(id); }
+  editarDesenho(id: string, tela: string, jsx: string) { this.prancheta.editar(id, tela, jsx); }
+  ajustarDesenho(id: string, versao: string, pedido: string, pedaco?: Pedaco) { this.exigirEquipe(); this.prancheta.ajustar(id, versao, pedido, pedaco); }
+  voltarDesenho(id: string, versao: string) { this.prancheta.voltar(id, versao); }
+  refazerDesenho(id: string, versao: string) { this.exigirEquipe(); this.prancheta.refazer(id, versao); }
+  pararDesenho(id: string) { this.prancheta.parar(id); }
+  removerDesenho(id: string) {
+    if (this.aprovando.has(id)) throw new Error('Este desenho está indo para o quadro.');
+    if (this.estado.tarefas.some((t) => t.desenho === id && t.status !== 'concluida' && t.status !== 'cancelada')) throw new Error('Uma tarefa ainda está construindo este desenho.');
+    this.prancheta.remover(id);
+  }
+  /** O desenho escolhido vira uma tarefa de tela, com ele como referência a seguir. */
+  async aprovarDesenho(id: string, idVersao: string) {
+    if (this.aprovando.has(id)) return;
+    if (this.estado.tarefas.some((t) => t.desenho === id && t.status !== 'concluida' && t.status !== 'cancelada')) throw new Error('Este desenho já está sendo construído. Acompanhe no quadro.');
+    this.exigirEquipe();
+    this.aprovando.add(id);
+    try {
+      const { d, v } = await this.prancheta.exportar(id, idVersao, join(this.loja.pastaDesenhos, id));
+      const plano: Plano = { objetivo: `Construir a tela "${d.titulo}" como no desenho aprovado`, tarefas: [{
+        id: 'A1', titulo: `Construir a tela: ${d.titulo}`, setor: 'Interface', agente: 'implementador', tipo: 'interface', dependeDe: [], editaArquivos: true, desenho: id,
+        descricao: `A pessoa escolheu a versão "${v.nome}" na prancheta. Construa essa tela no projeto, igual ao desenho aprovado, seguindo a tecnologia que ele já usa. Se a pasta ainda não tem projeto, use a opção mais simples que rode sem instalar nada: HTML, CSS e JavaScript.\n\nPedido original:\n${d.pedido}`,
+        criterios: ['No computador (1280 px), a tela fica igual a computador.png: composição, cores, tamanhos e textos.', 'No celular (390 px), a tela fica igual a celular.png.', 'Nas larguras do meio, nada corta nem se sobrepõe.', 'As ações que aparecem no desenho respondem ao clique e ao teclado.'],
+      }] };
+      const equipe = garantirFrontend(plano, [], this.cx.equipeInicial, this.equipe.map((a) => a.nome), true);
+      if (equipe.length) plano.equipe = equipe;
+      for (const m of this.estado.mensagens) if (m.desenho === id && m.plano?.estado === 'proposto') m.plano.estado = 'substituido';
+      const m: Mensagem = { id: randomUUID(), autor: 'app', em: new Date().toISOString(), texto: `Desenho aprovado: ${d.titulo}, versão ${v.nome}. Ele virou uma tarefa de tela.`, desenho: id, plano: { ...plano, estado: 'proposto' } };
+      this.estado.mensagens.push(m);
+      const antes = { estado: d.estado, escolhida: d.escolhida };
+      d.estado = 'aprovado';
+      d.escolhida = v.id;
+      try { await this.aprovarPlano(m.id); } catch (e) {
+        d.estado = antes.estado === 'criando' && !d.passo ? 'pronto' : antes.estado;
+        d.escolhida = antes.escolhida;
+        this.estado.mensagens = this.estado.mensagens.filter((x) => x !== m);
+        this.mudou();
+        throw e;
+      }
+    } finally { this.aprovando.delete(id); }
+  }
 
   private escreverArquitetura() {
     if (!this.estado.arquitetura) return;
@@ -731,7 +886,8 @@ export class Motor {
       if (t.editaArquivos && t.plano && this.plano(t.plano).estado !== 'entregue') throw new Error(`Este plano usa o trabalho de ${id}, que ainda não foi entregue. Entregue o plano ${t.plano} primeiro.`);
     }
     this.exigirEquipe();
-    const missao = this.estado.missao;
+    // Um desenho aprovado na prancheta não é o plano que a missão espera.
+    const missao = m.desenho && m.autor === 'app' ? undefined : this.estado.missao;
     let aberto: PlanoEmCurso | undefined;
     m.plano.estado = 'aprovado'; // já aqui, para um segundo clique não criar tudo de novo
     try {
@@ -855,7 +1011,7 @@ export class Motor {
   private reviverMissao() {
     const { missao } = this.estado;
     if (missao?.situacao !== 'parada' || !this.autonomo) return;
-    if (!this.estado.mensagens.findLast((m) => m.autor === 'arquiteto')?.perguntas?.length) missao.situacao = 'executando';
+    if (!this.estado.mensagens.findLast((m) => m.autor === 'arquiteto' && !ehAparte(m))?.perguntas?.length) missao.situacao = 'executando';
   }
   /** Passo do modo autônomo que aparece na tela e pode ser interrompido. */
   private async comMissao<T>(oque: string, fazer: (sinal: AbortSignal) => Promise<T>): Promise<T> {
@@ -997,7 +1153,7 @@ export class Motor {
     t.resgatando = true;
     this.mudou();
     try {
-      const feito = await this.cx.recursos.usar('agente', AbortSignal.any([this.fundo.signal, controle.signal]), (s) => this.cx.executor.executar({
+      const feito = await this.cx.recursos.usar('agente', AbortSignal.any([this.fundo.signal, controle.signal]), (s) => this.cx.executor.executar({ conta: t.id,
         tipo: 'arquitetura', sistema: this.instrucoes(ARQUITETO), esquema: ESQUEMA_RESGATE, prompt: promptResgate(t, this.dependentesDe(t.id)),
         projeto: t.pasta && existsSync(t.pasta) ? t.pasta : this.workspace.pasta, acesso: 'leitura', web: false, sinal: s, conferir: conferirResgate,
         aoAgir: (a) => this.registrar(t.id, { ...a, de: ARQUITETO }),
@@ -1201,6 +1357,7 @@ export class Motor {
       this.memoriaPara(`${t.titulo} ${t.descricao} ${t.setor}`),
       this.blocoCofre(),
       t.tipo === 'interface' ? blocoVisual(skills) : '',
+      t.desenho ? blocoDesenho(t.desenho) : '',
       skills.length ? `## Skills instaladas\nSe uma servir para a tarefa, leia o arquivo antes de começar:\n${skills.map((s) => `- ${s.nome}: ${s.descricao} (.jonathan/skills/${s.nome}/SKILL.md)`).join('\n')}` : '',
     ]);
   }
@@ -1225,7 +1382,7 @@ export class Motor {
     const autores = t.dependeDe.map((d) => this.estado.tarefas.find((x) => x.id === d)?.familia).filter((f): f is Familia => !!f);
     // Dentro de um plano, o que as outras tarefas fizeram está na branch dele, não na pasta da pessoa.
     const pasta = t.plano ? await this.oficina.git.prepararLeitura(t.plano) : this.workspace.pasta;
-    const feito = await this.oficina.comVez(t, 'agente', sinal, (s) => this.cx.executor.executar({
+    const feito = await this.oficina.comVez(t, 'agente', sinal, (s) => this.cx.executor.executar({ conta: t.id,
       tipo: t.tipo, autores, sistema: this.instrucoes(t.agente), prompt: this.pedidoDe(t), esquema: ESQUEMA_TAREFA,
       projeto: pasta, acesso: 'leitura', web: usaWeb(t), sinal: s,
       conferir: (d) => this.conferirTarefa(t, d),
@@ -1307,10 +1464,11 @@ export class Motor {
       .finally(() => this.oficina.encerrarTarefa(t).catch(() => {}).finally(() => this.mudou()));
   }
 
-  get ocupado() { return this.conversas.size > 0 || this.execucoes.size > 0; }
+  get ocupado() { return !!this.estudio?.ocupado || this.conversas.size > 0 || this.execucoes.size > 0; }
   fechar() {
     this.fundo.abort();
     for (const c of [...this.conversas.values(), ...this.execucoes.values()]) c.abort();
+    this.estudio?.fechar();
     clearTimeout(this.despertador);
     this.salvar();
     this.fechado = true;
