@@ -93,13 +93,17 @@ export interface RespostaArquiteto {
 export interface Mensagem {
   id: string;
   /** app: o próprio Jonathan, no modo autônomo. */
-  autor: 'usuario' | 'arquiteto' | 'app';
+  autor: 'usuario' | 'arquiteto' | 'facilitador' | 'app';
   texto: string;
   em: string;
   diagnostico?: Diagnostico;
   perguntas?: Pergunta[];
   decisoes?: DecisaoProposta[];
-  plano?: Plano & { estado: 'proposto' | 'aprovado' | 'substituido' };
+  /** `criadas`: as tarefas do quadro que nasceram deste plano. */
+  plano?: Plano & { estado: 'proposto' | 'aprovado' | 'substituido'; criadas?: string[] };
+  /** Do facilitador: caminhos para comparar e o resumo que fecha a ideia. */
+  ideias?: Ideia[];
+  resumo?: ResumoProjeto;
   artefatos?: string[];
   /** Caminhos dentro do projeto. */
   anexos?: string[];
@@ -311,7 +315,10 @@ export interface Estado {
   arquitetura?: Arquitetura;
   planos?: PlanoEmCurso[];
   config?: ConfigProjeto;
+  /** Formato antigo, com a conversa do facilitador separada. A Loja junta as duas ao abrir. */
   brainstorm?: MensagemBrainstorm[];
+  /** Quem conduz a conversa enquanto a ideia ainda está sendo entendida. Ausente: o arquiteto. */
+  conduz?: 'facilitador';
   resumo?: ResumoProjeto;
   propostaEquipe?: PropostaEquipe;
   /** Assinaturas do que a pessoa aceitou, por arquivo. */
@@ -438,7 +445,8 @@ export interface Retrato {
   paraConferir: string[];
   problema?: string;
   arquitetoPensando: boolean;
-  brainstormPensando: boolean;
+  /** Quem está respondendo agora. */
+  quemPensa?: 'arquiteto' | 'facilitador';
   equipePensando: boolean;
   /** O que o modo autônomo está fazendo entre um passo e outro. */
   fazendo?: string;
@@ -453,3 +461,21 @@ export interface Retrato {
   maquina?: EstadoMaquina;
   atividades: Record<string, Atividade[]>;
 }
+
+// ---------- máquinas ----------
+
+export interface Maquina {
+  id: string;
+  nome: string;
+  sistema: string;
+  /** esta: o computador do app. tailscale: apareceu na rede da pessoa. */
+  origem: 'esta' | 'tailscale';
+  ligada: boolean;
+  /** Aceita conexão SSH? Ausente quando não deu para saber. */
+  ssh?: boolean;
+  detalhe?: string;
+}
+export interface ListaMaquinas { maquinas: Maquina[]; tailscale: 'ativo' | 'desligado' | 'ausente' }
+
+/** A página que um agente está usando agora. Não é guardado: cada quadro substitui o anterior. */
+export interface AoVivo { projeto: string; tarefa: string; titulo: string; passo: string; /** data: em JPEG. Ausente quando o teste acabou. */ imagem?: string }

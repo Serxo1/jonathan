@@ -1,33 +1,34 @@
 import { AppShell } from '@astryxdesign/core/AppShell';
-import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Icon } from '@astryxdesign/core/Icon';
+import { IconButton } from '@astryxdesign/core/IconButton';
 import { HStack, StackItem, VStack } from '@astryxdesign/core/Layout';
 import { SideNav, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav';
 import { useToast } from '@astryxdesign/core/Toast';
-import { BookOpenIcon, PhotoIcon, ChatBubbleLeftRightIcon, CodeBracketIcon, CubeTransparentIcon, FolderPlusIcon, LightBulbIcon, PlusIcon, ScaleIcon, UsersIcon, ViewColumnsIcon } from '@heroicons/react/24/outline';
+import { Cog6ToothIcon, Squares2X2Icon, FolderIcon, FolderPlusIcon, PlusIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { useCallback, useEffect, useState } from 'react';
 import type { Api } from '../core/api.ts';
 import type { Retrato, Workspace } from '../core/tipos.ts';
-import { Arquiteto } from './Arquiteto.tsx';
 import { Arquitetura } from './Arquitetura.tsx';
 import { Artefatos } from './Artefatos.tsx';
-import { Brainstorm } from './Brainstorm.tsx';
-import { Codigo } from './Codigo.tsx';
+import { ABAS, Ajustes, type Aba } from './Ajustes.tsx';
 import { Conexoes } from './Conexoes.tsx';
+import { Conversa } from './Conversa.tsx';
 import { Decisoes } from './Decisoes.tsx';
-import { Equipe } from './Equipe.tsx';
-import { Memoria } from './Memoria.tsx';
+import { Geral } from './Geral.tsx';
 import { Controles, type Navegacao } from './Janela.tsx';
 import { Painel } from './Painel.tsx';
-import { Projetos } from './Projetos.tsx';
 import { Quadro } from './Quadro.tsx';
+import { doProjeto, dosAjustes, maisUrgente, Ponto, useVisto } from './Sinal.tsx';
 import { Topo } from './Topo.tsx';
-import { api, somarAoRascunho, useLargura, usePreferencia } from './util.ts';
+import { api, useLargura, usePreferencia } from './util.ts';
 
-export type Tela = 'brainstorm' | 'arquiteto' | 'quadro' | 'arquitetura' | 'decisoes' | 'artefatos' | 'memoria' | 'codigo' | 'equipe';
+export type Tela = 'geral' | 'conversa' | 'quadro' | 'arquitetura' | 'decisoes' | 'artefatos' | 'ajustes';
+/** `alvo`: a tarefa a abrir no quadro ou a página dos ajustes, que abrem por cima da conversa. */
+export type IrPara = (t: Tela, alvo?: string) => void;
+const TITULOS: Record<Exclude<Tela, 'ajustes'>, string> = { geral: '', conversa: '', quadro: 'Quadro', arquitetura: 'Arquitetura', decisoes: 'Decisões', artefatos: 'Artefatos' };
 export type Sistema = Awaited<ReturnType<Api['sistema']>>;
 /** Executa um pedido ao motor e mostra o erro, se houver. */
 export type Pedir = (acao: Promise<unknown>) => Promise<boolean>;
@@ -37,9 +38,10 @@ export function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [atual, setAtual] = useState<string | null>(null);
   const [retratos, setRetratos] = useState<Record<string, Retrato>>({});
-  const [passos, setPassos] = useState<{ lista: Tela[]; em: number }>({ lista: ['arquiteto'], em: 0 });
-  const tela = passos.lista[passos.em]!;
-  const setTela = (t: Tela) => setPassos((p) => (p.lista[p.em] === t ? p : { lista: [...p.lista.slice(0, p.em + 1), t].slice(-50), em: Math.min(p.em + 1, 49) }));
+  const [passos, setPassos] = useState<{ lista: { tela: Exclude<Tela, 'ajustes'>; alvo?: string }[]; em: number }>({ lista: [{ tela: 'conversa' }], em: 0 });
+  const { tela, alvo } = passos.lista[passos.em]!;
+  const [ajustes, setAjustes] = useState<Aba | null>(null);
+  const irPara: IrPara = (t, a) => t === 'ajustes' ? setAjustes(a && a in ABAS ? a as Aba : 'projeto') : setPassos((p) => (p.lista[p.em]!.tela === t && p.lista[p.em]!.alvo === a ? p : { lista: [...p.lista.slice(0, p.em + 1), { tela: t, alvo: a }].slice(-50), em: Math.min(p.em + 1, 49) }));
   const [lateral, setLateral] = usePreferencia('lateral', true);
   const larga = useLargura(1100); // abaixo disto o resumo espremeria a conversa
   const [painel, setPainel] = usePreferencia('painel', window.innerWidth >= 1240);
@@ -61,7 +63,7 @@ export function App() {
   const novo = () => pedir(api.escolherPasta().then(async (w) => {
     if (!w) return;
     setWorkspaces(await api.listar());
-    setTela('arquiteto');
+    setPassos({ lista: [{ tela: 'conversa' }], em: 0 }); // o histórico de um projeto não vale em outro
     abrir(w.id);
   }));
 
@@ -71,9 +73,15 @@ export function App() {
   }));
 
   useEffect(() => {
-    void pedir(api.listar().then((l) => { setWorkspaces(l); if (l[0]) abrir(l[0].id); }));
+    void pedir(api.listar().then((l) => {
+      setWorkspaces(l);
+      if (l[0]) abrir(l[0].id);
+      // Os outros também, para a lateral mostrar o que há neles. Uma pasta que sumiu só avisa quando for aberta.
+      for (const w of l.slice(1, 20)) api.abrir(w.id).then(guardar, () => {});
+    }));
     void lerSistema();
-    return api.aoMudar(guardar);
+    const parar = [api.aoMudar(guardar), api.aoMudarSetup((setup) => setSistema((v) => v && { ...v, setup }))];
+    return () => parar.forEach((f) => f());
   }, []);
 
   useEffect(() => {
@@ -83,26 +91,17 @@ export function App() {
   }, []);
 
   // As cotas mudam a cada uso, então a tela relê ao ser aberta.
-  useEffect(() => { if (tela === 'equipe') void lerSistema(); }, [tela, lerSistema]);
+  useEffect(() => { if (ajustes === 'modelos') void lerSistema(); }, [ajustes, lerSistema]);
 
   const retrato = atual ? retratos[atual] : undefined;
-  // Quantas coisas esperam a pessoa em cada tela.
-  const avisos: Partial<Record<Tela, number>> = {
-    quadro: (retrato?.estado.tarefas.filter((t) => t.status === 'atencao').length ?? 0) + (retrato?.estado.planos?.filter((p) => p.estado === 'pronto').length ?? 0),
-    memoria: (retrato?.memorias.filter((m) => !m.aceita).length ?? 0) + (retrato?.travas.filter((t) => !t.aceita).length ?? 0),
-  };
-  const levarAoArquiteto = (texto?: string) => { if (texto && atual) somarAoRascunho(atual, texto); setTela('arquiteto'); };
-  const grupos: [string, [Tela, string, typeof FolderPlusIcon][]][] = [
-    ['Fluxo', [['brainstorm', 'Brainstorm', LightBulbIcon], ['arquiteto', 'Arquiteto', ChatBubbleLeftRightIcon], ['quadro', 'Quadro', ViewColumnsIcon]]],
-    ['Contexto', [['arquitetura', 'Arquitetura', CubeTransparentIcon], ['decisoes', 'Decisões', ScaleIcon], ['artefatos', 'Artefatos', PhotoIcon], ['memoria', 'Memória e travas', BookOpenIcon]]],
-    ['Execução', [['codigo', 'Código e verificações', CodeBracketIcon], ['equipe', 'Equipe e modelos', UsersIcon]]],
-  ];
-  const titulo = grupos.flatMap(([, l]) => l).find(([id]) => id === tela)![1];
+  const irAoProjeto = (w: Workspace) => { if (w.id === atual) return irPara('conversa'); abrir(w.id); setPassos({ lista: [{ tela: 'geral' }, { tela: 'conversa' }], em: 1 }); };
+  const sinais = retrato ? dosAjustes(retrato, sistema) : null;
+  useVisto(tela === 'geral' ? undefined : retrato); // na visão geral a pessoa ainda não viu o conteúdo
   const novaConversa = async () => { if (atual && await pedir(api.novaConversa(atual))) avisar({ type: 'info', body: 'Conversa guardada em .jonathan/conversas. Decisões, memória e quadro continuam valendo.' }); };
 
   const podeRecomecar = !!retrato?.estado.mensagens.length && !retrato.arquitetoPensando && !retrato.fazendo;
   // Nas outras telas o conteúdo precisa da largura toda.
-  const conversa = larga && (tela === 'arquiteto' || tela === 'brainstorm');
+  const conversa = larga && tela === 'conversa';
   const navegacao: Navegacao = {
     lateral, alternar: () => setLateral((v) => !v),
     voltar: passos.em > 0 ? () => setPassos((p) => ({ ...p, em: p.em - 1 })) : undefined,
@@ -117,26 +116,31 @@ export function App() {
         <SideNav
           resizable={{ defaultWidth: 256, minWidth: 220, maxWidth: 360 }}
           header={<HStack className="arrastar" height={32} />}
-          topContent={<Projetos lista={workspaces} atual={workspaces.find((w) => w.id === atual)} abrir={abrir} novo={() => void novo()} esquecer={(w) => void esquecer(w)} />}
-          footer={<Conexoes sistema={sistema} verEquipe={() => { if (retrato) setTela('equipe'); }} />}>
-          {retrato ? (
-            <SideNavSection title="Começar" isHeaderHidden>
-              <SideNavItem label="Nova conversa" icon={PlusIcon} isDisabled={!podeRecomecar} onClick={() => { setTela('arquiteto'); void novaConversa(); }} />
-            </SideNavSection>
-          ) : null}
-          {retrato ? grupos.map(([nome, itens]) => (
-            <SideNavSection key={nome} title={nome}>
-              {itens.map(([id, label, icon]) => (
-                <SideNavItem
-                  key={id} label={label} icon={icon} isSelected={tela === id} onClick={() => setTela(id)}
-                  endContent={avisos[id] ? <Badge variant="warning" label={avisos[id]} /> : undefined}
-                />
+          footer={
+            <VStack gap={1}>
+              <SideNavItem label="Ajustes" endContent={<Ponto s={sinais && maisUrgente(Object.values(sinais))} />} icon={Cog6ToothIcon} isSelected={!!ajustes} isDisabled={!retrato} onClick={() => irPara('ajustes', 'projeto')} />
+              <Conexoes sistema={sistema} verEquipe={() => { if (retrato) irPara('ajustes', 'modelos'); }} />
+            </VStack>
+          }>
+          <SideNavSection title="Começar" isHeaderHidden>
+            {workspaces.length ? <SideNavItem label="Visão geral" icon={Squares2X2Icon} isSelected={tela === 'geral'} onClick={() => irPara('geral')} /> : null}
+            <SideNavItem label="Nova conversa" icon={PlusIcon} isDisabled={!podeRecomecar || tela === 'geral'} onClick={() => { irPara('conversa'); void novaConversa(); }} />
+            <SideNavItem label="Abrir projeto" icon={FolderPlusIcon} onClick={() => void novo()} />
+          </SideNavSection>
+          {workspaces.length ? (
+            <SideNavSection title="Projetos">
+              {workspaces.map((w) => (
+                <SideNavItem key={w.id} label={w.nome} icon={FolderIcon} isSelected={w.id === atual && tela !== 'geral'} onClick={() => irAoProjeto(w)}
+                  endContent={<Ponto s={doProjeto(retratos[w.id])} />}
+                  actions={w.id !== atual ? undefined : <IconButton size="sm" variant="ghost" label={`Tirar ${w.nome} da lista`} tooltip="Tirar da lista (não apaga nada)" icon={<Icon icon={XMarkIcon} size="sm" />} onClick={() => void esquecer(w)} />} />
               ))}
             </SideNavSection>
-          )) : <SideNavSection title="Projetos" isHeaderHidden><SideNavItem label="Abrir projeto" icon={FolderPlusIcon} onClick={() => void novo()} /></SideNavSection>}
+          ) : null}
         </SideNav>
       }>
-      {!retrato ? (
+      {tela === 'geral' && workspaces.length ? (
+        <VStack height="100%"><HStack className="arrastar" height={44} style={{ flexShrink: 0 }} /><StackItem size="fill" style={{ minHeight: 0 }}><Geral lista={workspaces} retratos={retratos} abrir={irAoProjeto} novo={() => void novo()} /></StackItem></VStack>
+      ) : !retrato ? (
         <VStack height="100%" vAlign="center" hAlign="center" className="arrastar">
           <EmptyState
             icon={<Icon icon={FolderPlusIcon} size="lg" color="secondary" />}
@@ -147,7 +151,7 @@ export function App() {
         </VStack>
       ) : (
         <VStack height="100%">
-          <Topo titulo={titulo} retrato={retrato} pedir={pedir} editores={sistema?.editores ?? []}
+          <Topo titulo={TITULOS[tela]} voltar={() => irPara('conversa')} verQuadro={() => irPara('quadro')} retrato={retrato} pedir={pedir} editores={sistema?.editores ?? []}
             semLateral={!lateral} painel={conversa ? painel : undefined} alternarPainel={() => setPainel((v) => !v)} />
           {retrato.problema ? <Banner container="section" status="error" title={retrato.problema} /> : null}
           {retrato.paraConferir.length ? (
@@ -164,21 +168,18 @@ export function App() {
           ) : null}
           <HStack style={{ flex: 1, minHeight: 0, position: 'relative' }}>
           <StackItem size="fill" style={{ minHeight: 0, minWidth: 0 }}>
-            {tela === 'arquiteto' ? <Arquiteto key={retrato.workspace.id} retrato={retrato} pedir={pedir} irAoQuadro={() => setTela('quadro')} verArtefatos={() => setTela('artefatos')} verArquitetura={() => setTela('arquitetura')} />
-              : tela === 'quadro' ? <Quadro key={retrato.workspace.id} retrato={retrato} pedir={pedir} irAoArquiteto={() => setTela('arquiteto')} />
-              : tela === 'brainstorm' ? <Brainstorm key={retrato.workspace.id} retrato={retrato} pedir={pedir} irAoArquiteto={levarAoArquiteto} />
-              : tela === 'arquitetura' ? <Arquitetura key={retrato.workspace.id} retrato={retrato} pedir={pedir} irAoArquiteto={() => setTela('arquiteto')} />
+            {tela === 'conversa' ? <Conversa key={retrato.workspace.id} retrato={retrato} pedir={pedir} irPara={irPara} />
+              : tela === 'quadro' ? <Quadro key={`${retrato.workspace.id}/${alvo}`} abrir={alvo} retrato={retrato} pedir={pedir} irAoArquiteto={() => irPara('conversa')} />
+              : tela === 'arquitetura' ? <Arquitetura key={retrato.workspace.id} retrato={retrato} pedir={pedir} irAoArquiteto={() => irPara('conversa')} />
               : tela === 'artefatos' ? <Artefatos key={retrato.workspace.id} retrato={retrato} pedir={pedir} />
-              : tela === 'memoria' ? <Memoria retrato={retrato} pedir={pedir} />
-              : tela === 'codigo' ? <Codigo key={retrato.workspace.id} retrato={retrato} pedir={pedir} />
-              : tela === 'decisoes' ? <Decisoes retrato={retrato} />
-              : <Equipe retrato={retrato} sistema={sistema} pedir={pedir} atualizar={lerSistema} />}
+              : <Decisoes retrato={retrato} />}
           </StackItem>
-          {painel && conversa ? <Painel retrato={retrato} pedir={pedir} irPara={setTela} /> : null}
+          {painel && conversa ? <Painel retrato={retrato} pedir={pedir} irPara={irPara} /> : null}
           </HStack>
         </VStack>
       )}
     </AppShell>
+    {ajustes && retrato ? <Ajustes aba={ajustes} setAba={setAjustes} fechar={() => setAjustes(null)} retrato={retrato} sistema={sistema} pedir={pedir} atualizar={lerSistema} /> : null}
     {/* Depois do restante: o Electron aplica as áreas de arrastar na ordem do documento. */}
     <Controles {...navegacao} />
     </>

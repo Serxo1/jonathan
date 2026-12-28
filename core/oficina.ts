@@ -58,6 +58,8 @@ export interface Casa {
   registroRoteiros(): Record<string, RoteiroGuardado>;
   /** Guarda a foto como artefato e devolve o id. */
   guardarFoto(titulo: string, png: Uint8Array, tarefa?: string): string;
+  /** Mostra a página à pessoa enquanto o agente a usa. Sem `png`, o teste acabou. */
+  aoVivo?(tarefa: string, titulo: string, passo: string, png?: Uint8Array): void;
   /** Só existe dentro do app: nos testes e sem janela não há navegador. */
   abrirPagina?: (url: string) => Promise<Pagina>;
 }
@@ -71,6 +73,8 @@ const MAX_ROTEIROS = 20;
 /** Mudam o que roda no servidor de quem hospeda o código, com as senhas do repositório. */
 const DE_CI = /^(\.github\/|\.gitlab-ci|\.gitlab\/|\.circleci\/|\.buildkite\/|Jenkinsfile|azure-pipelines|bitbucket-pipelines|\.drone)/i;
 
+/** Um seletor CSS não diz nada a quem está olhando. */
+const legivel = (alvo: string) => (/^[.#[]|[[\]>=]|^[a-z]+[.#:]/.test(alvo) ? 'um item da página' : `“${alvo}”`);
 const assinar = (texto: string) => createHash('sha256').update(texto).digest('hex');
 
 /** Dependências declaradas que ninguém instalou nesta cópia. O agente não roda comandos, então não é defeito dele. */
@@ -330,15 +334,29 @@ export class Oficina {
     const c = this.casa.config();
     return c.testarNaTela && !!this.casa.abrirPagina && mudou.some((a) => DE_TELA.test(a) && !DE_TESTE.test(a)) && (!!c.comandoServidor.trim() || !!descobrirServidor(pasta));
   }
-  private async rodarRoteiros(lista: Roteiro[], url: string, sinal: AbortSignal, guardar: (titulo: string, png: Uint8Array) => string): Promise<ResultadoRoteiro[]> {
+  private async rodarRoteiros(lista: Roteiro[], url: string, sinal: AbortSignal, guardar: (titulo: string, png: Uint8Array) => string, tarefa = ''): Promise<ResultadoRoteiro[]> {
     const resultados: ResultadoRoteiro[] = [];
-    for (const r of lista) {
-      sinal.throwIfAborted();
-      const pagina = await this.casa.abrirPagina!(url);
-      try { resultados.push(await rodarRoteiro(r, pagina, sinal, (nome, png) => guardar(`${r.titulo}: ${nome}`, png))); } finally { await pagina.fechar(); }
-    }
+    try {
+      for (const r of lista) {
+        sinal.throwIfAborted();
+        const pagina = this.mostrando(await this.casa.abrirPagina!(url), r.titulo, tarefa);
+        try { resultados.push(await rodarRoteiro(r, pagina, sinal, (nome, png) => guardar(`${r.titulo}: ${nome}`, png))); } finally { await pagina.fechar(); }
+      }
+    } finally { this.casa.aoVivo?.(tarefa, '', ''); }
     sinal.throwIfAborted();
     return resultados;
+  }
+  /** A mesma página, que avisa a tela depois de cada ação. Uma foto que falha não pode reprovar o teste. */
+  private mostrando(p: Pagina, titulo: string, tarefa: string): Pagina {
+    if (!tarefa || !this.casa.aoVivo) return p;
+    const ver = async (passo: string) => { try { this.casa.aoVivo!(tarefa, titulo, passo, await p.foto()); } catch { /* só para mostrar */ } };
+    const com = <A extends unknown[]>(fazer: (...a: A) => Promise<void>, dizer: (...a: A) => string) => async (...a: A) => { await fazer(...a); await ver(dizer(...a)); };
+    return {
+      ...p,
+      abrir: com(p.abrir.bind(p), (c) => `Abriu ${c}`), clicar: com(p.clicar.bind(p), (a) => `Clicou em ${legivel(a)}`), escrever: com(p.escrever.bind(p), (a) => `Escreveu em ${legivel(a)}`),
+      escolher: com(p.escolher.bind(p), (a, t) => `Escolheu ${t} em ${legivel(a)}`), tecla: com(p.tecla.bind(p), (t) => `Apertou ${t}`), recarregar: com(p.recarregar.bind(p), () => 'Recarregou a página'),
+      tamanho: com(p.tamanho.bind(p), (l, a) => `Mudou a tela para ${l} × ${a}`), esperar: p.esperar.bind(p), visivel: p.visivel.bind(p), texto: p.texto.bind(p), foto: p.foto.bind(p), tela: p.tela.bind(p), erros: p.erros.bind(p), fechar: p.fechar.bind(p),
+    };
   }
   /** Sobe o projeto, empresta o endereço e garante que ele desça. Um aperto de memória só adia. */
   private async comServidor<T>(pasta: string, isolada: boolean, sinal: AbortSignal, t: Tarefa | undefined, fazer: (url: string, s: AbortSignal) => Promise<T>): Promise<T> {
@@ -389,7 +407,7 @@ export class Oficina {
         let obsoletos = primeiro.obsoletos.filter((o) => guardados.some((g) => g.id === o.id));
         // O que reprovou o código antes roda de novo como estava: sumir ou afrouxar não conta como correção.
         let roteiros = juntar(reprovados, juntar(primeiro.roteiros, guardados)).filter((r) => !obsoletos.some((o) => o.id === r.id));
-        let resultados = await this.rodarRoteiros(roteiros, url, s, foto);
+        let resultados = await this.rodarRoteiros(roteiros, url, s, foto, t.id);
         const falhas = resultados.filter((r) => !r.ok);
         if (falhas.length) {
           // O erro pode ser do roteiro, e não do app: uma chance de corrigi-lo antes de culpar o código.
@@ -397,7 +415,7 @@ export class Oficina {
           obsoletos = [...obsoletos, ...ajuste.obsoletos.filter((o) => guardados.some((g) => g.id === o.id) && !obsoletos.some((x) => x.id === o.id))];
           const refazer = ajuste.roteiros.filter((a) => falhas.some((f) => f.id === a.id) || !roteiros.some((n) => n.id === a.id));
           if (refazer.length) {
-            const outra = await this.rodarRoteiros(refazer, url, s, foto);
+            const outra = await this.rodarRoteiros(refazer, url, s, foto, t.id);
             resultados = [...resultados.filter((r) => !outra.some((o) => o.id === r.id)), ...outra];
             roteiros = juntar(refazer, roteiros);
           }

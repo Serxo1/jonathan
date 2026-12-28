@@ -33,7 +33,7 @@ const pedido = (x: Partial<Pedido> = {}): Pedido => ({ sistema: 's', prompt: 'p'
 type Fn = (p: Pedido, provedor: string) => Promise<any> | any;
 /** O executor falso não alcança o ciclo de tarefas de código sem revisão; os testes daqui a desligam. */
 function montar(fn: Fn, dir = pasta(), dados = pasta(), config: Partial<ConfigProjeto> = { usarGit: false, revisarCodigo: false }) {
-  const fazer = (id: 'claude' | 'agy'): Provedor => ({ id, nome: id, comando: id, executar: async (_c, p) => ({ dados: await fn(p, id) }) });
+  const fazer = (id: 'claude' | 'agy'): Provedor => ({ id, nome: id, comando: id, executar: async (_c, p) => ({ dados: p.prompt.startsWith('Decida quem atende') ? { quem: 'arquiteto' } : await fn(p, id) }) });
   const roteador = new Roteador();
   const recursos = new Recursos({ medir: async () => ({ cpu: 0, memoriaLivre: 1 }), nucleos: 8, memoriaGb: 64, intervalo: 2 });
   const motor = new Motor({ id: 'w', nome: 'w', pasta: dir }, {
@@ -352,4 +352,80 @@ test('leitura de cota não apaga bloqueio informado pela CLI', () => {
   r.esgotar('agy-gemini');
   cotasDoAgy({ command: { data: { groups: [{ name: 'Gemini Models', buckets: [{ remaining_fraction: 0.02 }] }] } } }).forEach((c) => r.anotarCota(c));
   assert.equal(r.disponivel('agy-gemini'), false);
+});
+
+const pensando = (x = {}) => ({ resposta: 'vamos pensar', perguntas: [], ideias: [], resumo: null, ...x });
+const RESUMO = { nome: 'Racha', problema: 'p', publico: 'q', proposta: 'r', escopoMvp: ['a'], foraDoEscopo: [], hipoteses: [], criteriosDeSucesso: [], restricoes: [] };
+/** Aqui a triagem é de verdade: a IA falsa decide quem atende. */
+function montarComTriagem(quem: string, fn: Fn, estado?: object) {
+  const dados = pasta(), dir = pasta();
+  if (estado) { mkdirSync(join(dados, 'estados'), { recursive: true }); writeFileSync(join(dados, 'estados/w.json'), JSON.stringify({ versao: 1, mensagens: [], tarefas: [], pausado: false, ...estado })); }
+  const chamados: string[] = [];
+  const fazer = (id: 'claude' | 'agy'): Provedor => ({ id, nome: id, comando: id, executar: async (_c, p) => {
+    if (p.prompt.startsWith('Decida quem atende')) { chamados.push('triagem'); return { dados: { quem } }; }
+    chamados.push(JSON.stringify(p.esquema).includes('foraDoEscopo') ? 'facilitador' : 'arquiteto');
+    return { dados: await fn(p, chamados.at(-1)!) };
+  } });
+  const motor = new Motor({ id: 'w', nome: 'w', pasta: dir }, {
+    executor: new Executor({ claude: fazer('claude'), agy: fazer('agy') }, new Roteador(), () => '/bin/true'),
+    recursos: new Recursos({ medir: async () => ({ cpu: 0, memoriaLivre: 1 }), nucleos: 8, memoriaGb: 64, intervalo: 2 }), equipeInicial: EQUIPE, dados, pessoais: new Memorias(join(dados, 'memoria'), 'pessoal', {}), avisar() {},
+  });
+  motor.estado.config = { ...CONFIG_PADRAO, usarGit: false, revisarCodigo: false };
+  return { motor, chamados };
+}
+
+test('conversa única: pedido vago passa pelo facilitador e, aceito o resumo, o arquiteto continua sozinho', async () => {
+  let n = 0;
+  const { motor, chamados } = montarComTriagem('facilitador', (p, quem) => {
+    if (quem === 'facilitador') return ++n === 1 ? pensando({ perguntas: [{ pergunta: 'Para quem?', porque: '', opcoes: ['a', 'b'] }] }) : pensando({ resumo: RESUMO });
+    assert.match(p.prompt, /<facilitador>[\s\S]*propôs o resumo: Racha/);
+    return comPlano([plan('A')]);
+  });
+  await motor.conversar('tive uma ideia');
+  assert.equal(motor.estado.conduz, 'facilitador');
+  await motor.conversar('para amigos');
+  assert.deepEqual(chamados, ['triagem', 'facilitador', 'facilitador']); // a triagem não se repete
+  await motor.aceitarResumo(motor.estado.mensagens.at(-1)!.id);
+  assert.equal(motor.estado.conduz, undefined);
+  assert.deepEqual([motor.estado.mensagens.at(-1)!.autor, motor.estado.mensagens.at(-1)!.plano?.estado, motor.estado.resumo?.nome], ['arquiteto', 'proposto', 'Racha']);
+  await motor.aprovarPlano(motor.estado.mensagens.at(-1)!.id);
+  assert.deepEqual(motor.estado.mensagens.at(-1)!.plano!.criadas, ['T-1']);
+  motor.fechar();
+});
+
+test('conversa única: pedido claro vai direto ao arquiteto, e dá para pular o facilitador', async () => {
+  const claro = montarComTriagem('arquiteto', () => comPlano([plan('A')]));
+  await claro.motor.conversar('corrija o botão');
+  await claro.motor.conversar('e o outro');
+  assert.deepEqual(claro.chamados, ['triagem', 'arquiteto', 'arquiteto']);
+  claro.motor.fechar();
+  const vago = montarComTriagem('facilitador', (_p, quem) => (quem === 'facilitador' ? pensando() : comPlano([plan('A')])));
+  await vago.motor.conversar('ideia');
+  await vago.motor.conversar('pule', 'usuario', [], 'arquiteto');
+  assert.deepEqual([vago.chamados.at(-1), vago.motor.estado.conduz], ['arquiteto', undefined]);
+  vago.motor.fechar();
+});
+
+test('conversa única: o formato antigo é juntado pela hora, sem perder nada', () => {
+  const fala = (id: string, autor: string, h: string) => ({ id, autor, texto: id, em: `2026-12-27T${h}:00Z` });
+  const antes = { mensagens: [fala('a1', 'usuario', '10:00'), fala('a2', 'arquiteto', '10:05')], brainstorm: [fala('b1', 'usuario', '09:00'), fala('b2', 'facilitador', '10:02'), fala('b3', 'facilitador', '11:00')] };
+  const { motor } = montarComTriagem('arquiteto', () => comPlano([]), antes);
+  assert.deepEqual(motor.estado.mensagens.map((m) => m.id), ['b1', 'a1', 'b2', 'a2', 'b3']);
+  assert.deepEqual([motor.estado.brainstorm, motor.estado.conduz], [undefined, 'facilitador']);
+  motor.fechar();
+});
+
+test('conversa única: depois de interromper a primeira, a triagem ainda vale, e responder não troca o pedido', async () => {
+  let fora = true;
+  const { motor, chamados } = montarComTriagem('facilitador', () => { if (fora) throw new Error('caiu'); return pensando(); });
+  await motor.conversar('minha ideia');
+  delete motor.estado.conduz; // como se tivesse sido parada antes de escolher quem atende
+  fora = false;
+  await motor.conversar('minha ideia de novo');
+  assert.equal(chamados.filter((c) => c === 'triagem').length, 2);
+  await motor.conversar('Para quem?\nfamília');
+  assert.equal(motor.estado.missao!.pedido, 'minha ideia de novo');
+  motor.configurar({ testarNaTela: false });
+  assert.deepEqual([motor.config.testarNaTela, motor.config.maxRodadas], [false, CONFIG_PADRAO.maxRodadas]); // só muda o que veio
+  motor.fechar();
 });

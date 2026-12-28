@@ -20,3 +20,6 @@ html, body, #raiz { background: transparent; height: 100%; }
 
 /* O campo tem um botão de enviar próprio, na mesma linha do texto; a linha de rodapé do componente ficaria vazia. */
 .campo > div:last-child > div:last-child { display: none; }
+
+/* O nome do projeto e o estado valem mais que as etapas quando falta espaço. */
+@media (max-width: 1000px) { .topo .etapas { display: none; } }

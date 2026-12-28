@@ -5,67 +5,56 @@ import { Card } from '@astryxdesign/core/Card';
 import { CodeBlock } from '@astryxdesign/core/CodeBlock';
 import { Collapsible } from '@astryxdesign/core/Collapsible';
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
-import { HStack, Layout, LayoutContent, LayoutFooter, LayoutHeader, StackItem, VStack } from '@astryxdesign/core/Layout';
+import { HStack, Layout, LayoutContent, LayoutFooter, VStack } from '@astryxdesign/core/Layout';
 import { Link } from '@astryxdesign/core/Link';
 import { List, ListItem } from '@astryxdesign/core/List';
 import { Markdown } from '@astryxdesign/core/Markdown';
 import { ProgressBar } from '@astryxdesign/core/ProgressBar';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { Heading, Text } from '@astryxdesign/core/Text';
+import { PuzzlePieceIcon } from '@heroicons/react/24/outline';
 import { useRef, useState } from 'react';
 import type { McpEncontrado, Retrato, SkillEncontrada } from '../core/tipos.ts';
 import type { Pedir, Sistema } from './App.tsx';
 import { Avatar } from './Avatar.tsx';
+import { Grupo, Linha } from './Linhas.tsx';
 import { Logo } from './Logo.tsx';
 import { Setup } from './Setup.tsx';
 import { api, GRUPOS, horario } from './util.ts';
 
-export function Equipe({ retrato, sistema, pedir, atualizar }: { retrato: Retrato; sistema: Sistema | null; pedir: Pedir; atualizar: () => Promise<boolean> }) {
+export function Equipe({ parte, retrato, sistema, pedir, atualizar }: { parte: 'equipe' | 'modelos'; retrato: Retrato; sistema: Sistema | null; pedir: Pedir; atualizar: () => Promise<boolean> }) {
   return (
     <Layout
-      height="fill" contentWidth={960}
-      header={
-        <LayoutHeader hasDivider padding={3}>
-          <HStack hAlign="between" vAlign="center">
-            <Text color="secondary">Quem trabalha no projeto, com que modelos e quanta cota resta.</Text>
-            <Button label="Atualizar" clickAction={async () => { await atualizar(); }} />
-          </HStack>
-        </LayoutHeader>
-      }
+      height="fill"
       content={
         <LayoutContent padding={4}>
-          <VStack gap={8}>
+          <VStack gap={5}>
             {sistema?.provedores.filter((p) => p.problema).map((p) => <Banner key={p.id} status="error" title={p.nome} description={p.problema} />)}
-            <VStack gap={3}>
-              <Heading level={4} accessibilityLevel={2}>Agentes deste projeto</Heading>
-              <Text color="secondary">Cada agente é um arquivo Markdown em .jonathan/agentes. Edite, apague ou crie outros.</Text>
-              <List hasDividers edge="flush">
-                {retrato.agentes.map((a) => (
-                  <ListItem key={a.arquivo} label={a.nome} startContent={<Avatar nome={a.nome} humor="feliz" tamanho={36} />} description={<Text type="supporting" color="secondary">{a.descricao}</Text>}
-                    endContent={<Button size="sm" label="Mostrar arquivo" onClick={() => void pedir(api.mostrarAgente(retrato.workspace.id, a.nome))} />} />
-                ))}
-              </List>
-            </VStack>
+            {parte === 'equipe' ? <>
+            <Grupo titulo="Quem trabalha aqui">
+              {retrato.agentes.map((a) => (
+                <Linha key={a.arquivo} inicio={<Avatar nome={a.nome} humor="feliz" tamanho={32} />} nome={a.nome} explica={a.descricao}>
+                  <Button size="sm" variant="ghost" label="Editar" aria-label={`Abrir o arquivo de ${a.nome}`} tooltip="Abre o arquivo com as instruções dele" onClick={() => void pedir(api.mostrarAgente(retrato.workspace.id, a.nome))} />
+                </Linha>
+              ))}
+            </Grupo>
             {/* A chave zera os diálogos abertos ao trocar de projeto. */}
             <SobMedida key={retrato.workspace.id} retrato={retrato} pedir={pedir} />
-            <VStack gap={3}>
-              <Heading level={4} accessibilityLevel={2}>Cota restante</Heading>
-              {sistema?.cotas.length ? sistema.cotas.map((c) => {
+            </> : <>
+            <Grupo titulo="Quanto resta das suas assinaturas" fim={<Button size="sm" variant="ghost" label="Atualizar" clickAction={async () => { await atualizar(); }} />}>
+              {(sistema?.cotas ?? []).flatMap((c) => {
                 const esgotada = (c.esgotadaAte ?? 0) > Date.now();
-                if (!esgotada && c.restante === undefined) return null;
-                return (
-                  <HStack key={c.grupo} gap={3} vAlign="center">
-                    <Logo de={c.grupo === 'agy-gemini' ? 'gemini' : 'claude'} tamanho={24} />
-                    <StackItem size="fill">
-                      {esgotada ? <Text>{GRUPOS[c.grupo] ?? c.grupo}: esgotada, libera {horario(c.esgotadaAte!)}</Text>
-                        : <ProgressBar label={GRUPOS[c.grupo] ?? c.grupo} value={Math.round(c.restante! * 100)} hasValueLabel variant={c.restante! < 0.15 ? 'warning' : 'accent'} />}
-                    </StackItem>
-                  </HStack>
-                );
-              }) : null}
-              {sistema && !sistema.cotas.some((c) => c.grupo === 'claude') ? <Text type="supporting" color="secondary">A cota do Claude aparece depois do primeiro uso nesta sessão.</Text> : null}
-            </VStack>
+                if (!esgotada && c.restante === undefined) return [];
+                return [(
+                  <Linha key={c.grupo} inicio={<Logo de={c.grupo === 'agy-gemini' ? 'gemini' : 'claude'} tamanho={20} />} nome={GRUPOS[c.grupo] ?? c.grupo} explica={esgotada ? `Esgotada. Volta ${horario(c.esgotadaAte!)}; até lá, outro modelo assume.` : undefined}>
+                    {esgotada ? null : <ProgressBar style={{ width: 200 }} label={GRUPOS[c.grupo] ?? c.grupo} isLabelHidden value={Math.round(c.restante! * 100)} hasValueLabel variant={c.restante! < 0.15 ? 'warning' : 'accent'} />}
+                  </Linha>
+                )];
+              })}
+              {sistema && !sistema.cotas.some((c) => c.grupo === 'claude') ? <Linha inicio={<Logo de="claude" tamanho={20} />} nome="Assinatura Claude" explica="Aparece depois do primeiro uso nesta sessão." /> : null}
+            </Grupo>
             <Setup sistema={sistema} pedir={pedir} />
+            </>}
           </VStack>
         </LayoutContent>
       }
@@ -95,12 +84,18 @@ function SobMedida({ retrato, pedir }: { retrato: Retrato; pedir: Pedir }) {
   };
 
   return (
-    <VStack gap={6}>
+    <VStack gap={5}>
+      <Grupo titulo="Skills instaladas">
+        {retrato.skills.length ? retrato.skills.map((s) => (
+          <Linha key={s.nome} icone={PuzzlePieceIcon} nome={s.nome} explica={`${s.descricao || 'Sem descrição.'} ${s.origem === 'local' ? 'Criada neste computador.' : `De ${s.origem}.`}`}>
+            <Button size="sm" variant="ghost" label="Remover" aria-label={`Remover ${s.nome}`} onClick={() => setRemover(s.nome)} />
+          </Linha>
+        )) : <Linha icone={PuzzlePieceIcon} nome="Nenhuma ainda" explica="Skills são guias prontos que ensinam os agentes a usar uma tecnologia." />}
+      </Grupo>
       <VStack gap={3}>
-        <Heading level={4} accessibilityLevel={2}>Sob medida para este projeto</Heading>
-        <Text color="secondary">Sugere agentes para o que este projeto tem de específico e procura, em catálogos públicos, skills (guias de instruções prontos) e servidores MCP (programas que ligam um agente a outros serviços). A busca envia só nomes de tecnologias.</Text>
+        <Text type="label">Sugestões para este projeto</Text>
         <HStack gap={3} vAlign="center" wrap="wrap">
-          <Button label={proposta ? 'Propor de novo' : 'Propor equipe'} variant="primary" isDisabled={retrato.equipePensando} onClick={() => void pedir(api.proporEquipe(id))} />
+          <Button size="sm" label={proposta ? 'Procurar de novo' : 'Procurar agentes e skills'} isDisabled={retrato.equipePensando} onClick={() => void pedir(api.proporEquipe(id))} />
           {retrato.equipePensando ? (
             <HStack gap={2} vAlign="center"><Spinner size="sm" aria-label="Trabalhando" /><Text color="secondary">Analisando o projeto e procurando nos catálogos</Text></HStack>
           ) : proposta ? <Text type="supporting" color="secondary">{`Última sugestão: ${horario(Date.parse(proposta.em))}.`}</Text> : null}
@@ -129,9 +124,9 @@ function SobMedida({ retrato, pedir }: { retrato: Retrato; pedir: Pedir }) {
           )) : <Text color="secondary">Nenhum agente novo: a equipe atual dá conta.</Text>}
 
           <Heading level={5} accessibilityLevel={3}>Skills encontradas</Heading>
-          {proposta.skills.length ? (
+          {proposta.skills.some((s) => !instalada(s.id)) ? (
             <List hasDividers edge="flush">
-              {proposta.skills.map((s) => (
+              {proposta.skills.filter((s) => !instalada(s.id)).map((s) => (
                 <ListItem key={s.id} align="start" label={s.nome}
                   description={
                     <VStack gap={1}>
@@ -146,30 +141,18 @@ function SobMedida({ retrato, pedir }: { retrato: Retrato; pedir: Pedir }) {
                   endContent={<Button size="sm" label="Ler" onClick={() => ler(s)} />} />
               ))}
             </List>
-          ) : <Text color="secondary">Nenhuma skill que valha a pena para este projeto agora.</Text>}
+          ) : <Text color="secondary">Nada novo que valha a pena agora.</Text>}
 
-          <Heading level={5} accessibilityLevel={3}>Servidores MCP encontrados</Heading>
           {proposta.mcps.length ? (
-            <VStack gap={3}>
-              <Text color="secondary">Só para sua informação: o Jonathan não conecta esses servidores, e os agentes daqui rodam sem eles. O trecho serve se você quiser usar um deles por conta própria, por exemplo no arquivo .mcp.json do Claude Code. Eles são feitos por terceiros: confira antes.</Text>
-              {proposta.mcps.map((m) => <CartaoMcp key={m.nome} m={m} pedir={pedir} />)}
-            </VStack>
-          ) : <Text color="secondary">Nenhum servidor que valha a pena para este projeto agora.</Text>}
+            <Collapsible defaultIsOpen={false} trigger={<Text type="label">{`Conectores que você poderia usar por fora (${proposta.mcps.length})`}</Text>}>
+              <VStack gap={3} paddingBlock={2}>
+                <Text color="secondary">O Jonathan não usa estes programas. O trecho serve para outras ferramentas, como o Claude Code. Eles são de terceiros: confira antes.</Text>
+                {proposta.mcps.map((m) => <CartaoMcp key={m.nome} m={m} pedir={pedir} />)}
+              </VStack>
+            </Collapsible>
+          ) : null}
         </VStack>
       ) : null}
-
-      <VStack gap={3}>
-        <Heading level={5} accessibilityLevel={3}>Skills instaladas</Heading>
-        {retrato.skills.length ? (
-          <List hasDividers edge="flush">
-            {retrato.skills.map((s) => (
-              <ListItem key={s.nome} label={s.nome}
-                description={<Text type="supporting" color="secondary">{`${s.descricao || 'Sem descrição.'} ${s.origem === 'local' ? 'Criada neste computador.' : `Veio de ${s.origem}.`}`}</Text>}
-                endContent={<Button size="sm" label="Remover" onClick={() => setRemover(s.nome)} />} />
-            ))}
-          </List>
-        ) : <Text color="secondary">Nenhuma skill instalada neste projeto.</Text>}
-      </VStack>
 
       <AlertDialog
         isOpen={remover !== null} onOpenChange={(aberto) => { if (!aberto) setRemover(null); }}

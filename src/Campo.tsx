@@ -11,6 +11,7 @@ import type { Pedir } from './App.tsx';
 import { api, useAnexos, useRascunho } from './util.ts';
 
 export const COMANDOS = [
+  { id: 'pensar', label: 'pensar', oque: 'Dar forma a uma ideia', texto: 'Quero pensar melhor antes de construir: ' },
   { id: 'fase', label: 'analisar', oque: 'Em que fase o projeto está', texto: 'Analise este projeto e diga em que fase ele está.' },
   { id: 'proximo', label: 'próximo', oque: 'O próximo passo mais importante', texto: 'Qual é o próximo passo mais importante deste projeto? Monte o plano.' },
   { id: 'corrigir', label: 'corrigir', oque: 'Encontrar e corrigir um problema', texto: 'Encontre a causa deste problema e planeje a correção: ' },

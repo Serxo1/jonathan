@@ -19,6 +19,26 @@ export function lerJson<T>(caminho: string): T | null {
 const lista = (itens: string[]) => (itens.length ? itens.map((i) => `- ${i}`).join('\n') : '- nenhuma');
 const apelido = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'decisao';
 
+/** Planos aprovados antes de a conversa mostrar o andamento não diziam quais tarefas criaram. Os títulos dizem. */
+function ligarPlanos(estado: Estado) {
+  const usadas = new Set(estado.mensagens.flatMap((m) => m.plano?.criadas ?? []));
+  // Do mais novo para o mais antigo: um título repetido pertence ao plano mais recente.
+  for (const { plano } of [...estado.mensagens].reverse()) {
+    if (plano?.estado !== 'aprovado' || plano.criadas) continue;
+    const criadas = plano.tarefas.flatMap(({ titulo }) => { const t = estado.tarefas.findLast((x) => x.titulo === titulo && !usadas.has(x.id)); if (t) usadas.add(t.id); return t ? [t.id] : []; });
+    if (criadas.length) plano.criadas = criadas;
+  }
+}
+
+/** O facilitador tinha a própria conversa. Junta as duas pela hora, sem perder nenhuma mensagem. */
+function juntarConversas(estado: Estado) {
+  const dele = estado.brainstorm ?? [];
+  const ultima = estado.mensagens.at(-1)?.em ?? '';
+  if (dele.length && !estado.resumo && (dele.at(-1)!.em ?? '') > ultima) estado.conduz = 'facilitador';
+  estado.mensagens = [...estado.mensagens, ...dele].map((m, i) => ({ m, i })).sort((a, b) => a.m.em.localeCompare(b.m.em) || a.i - b.i).map(({ m }) => m);
+  delete estado.brainstorm;
+}
+
 /**
  * No projeto (`.jonathan/`) ficam só os textos que outras ferramentas podem ler: agentes, decisões e relatórios.
  * A conversa e o quadro ficam na pasta do app. Assim, um repositório baixado não traz tarefas prontas para rodar.
@@ -70,7 +90,7 @@ export class Loja {
     return !!nome && !!lstatSync(join(this.subpasta('anexos'), nome), { throwIfNoEntry: false })?.isFile();
   }
   guardarConversa(mensagens: Mensagem[]) {
-    const quem = { usuario: 'Você', arquiteto: 'Arquiteto', app: 'Jonathan' };
+    const quem = { usuario: 'Você', arquiteto: 'Arquiteto', facilitador: 'Facilitador', app: 'Jonathan' };
     const nome = `${new Date().toISOString().slice(0, 19).replace('T', '-').replaceAll(':', '')}-${randomBytes(2).toString('hex')}.md`;
     gravar(join(this.subpasta('conversas'), nome), mensagens.map((m) => [
       `## ${quem[m.autor]}, ${m.em.slice(0, 16).replace('T', ' ')}`, m.texto,
@@ -83,6 +103,8 @@ export class Loja {
 
   carregar(): Estado {
     const estado = lerJson<Estado>(this.arquivoEstado) ?? { versao: 1, mensagens: [], tarefas: [], pausado: false };
+    if (estado.brainstorm) juntarConversas(estado);
+    ligarPlanos(estado);
     for (const t of estado.tarefas) {
       if (t.status !== 'rodando') continue;
       t.status = 'atencao';

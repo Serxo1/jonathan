@@ -5,14 +5,14 @@ import { Link } from '@astryxdesign/core/Link';
 import { List, ListItem } from '@astryxdesign/core/List';
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Spinner } from '@astryxdesign/core/Spinner';
-import { Table } from '@astryxdesign/core/Table';
+import { pixel, proportional, Table } from '@astryxdesign/core/Table';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { Token } from '@astryxdesign/core/Token';
 import { useEffect, useState } from 'react';
 import { TIPOS_TAREFA, type AvaliacaoModelo, type EstadoSetup, type ModeloDisponivel, type OpcaoModelo, type TabelaModelos, type TipoTarefa } from '../core/tipos.ts';
 import type { Pedir, Sistema } from './App.tsx';
 import { Logo, NomeModelo } from './Logo.tsx';
-import { api, TIPOS } from './util.ts';
+import { api, nomeModelo, TIPOS } from './util.ts';
 
 const ETAPAS: Partial<Record<EstadoSetup['fase'], string>> = {
   descobrindo: 'Procurando os modelos',
@@ -20,6 +20,14 @@ const ETAPAS: Partial<Record<EstadoSetup['fase'], string>> = {
   testando: 'Testando na prática',
 };
 const ESFORCOS = { low: 'baixo', medium: 'médio', high: 'alto' } as const;
+
+/** O bastante para cada cabeçalho caber em uma linha. */
+const LARGURAS: Record<TipoTarefa, number> = { arquitetura: 104, implementacao: 78, revisao: 82, pesquisa: 90, escrita: 76, simples: 80 };
+/** As CLIs põem o esforço no fim do nome: "Gemini Neon (Medium)". */
+function separar(nome: string): { nome: string; esforco?: string } {
+  const m = /^(.*\S)\s*\((low|medium|high)\)$/i.exec(nome);
+  return m ? { nome: m[1]!, esforco: ESFORCOS[m[2]!.toLowerCase() as keyof typeof ESFORCOS] } : { nome };
+}
 
 const numero = (n: number) => n.toLocaleString('pt-BR', { maximumFractionDigits: 1 });
 /** Só o que muda quem faz a tarefa: a ordem, o modelo e o esforço. */
@@ -62,7 +70,7 @@ export function Setup({ sistema, pedir }: { sistema: Sistema | null; pedir: Pedi
         <Text color="secondary">Se a cota acabar ou o modelo falhar, a tarefa passa para o próximo da lista. Revisões preferem um modelo diferente de quem escreveu.</Text>
         {tabela ? (
           <Table idKey="id" verticalAlign="top" data={TIPOS_TAREFA.map((t) => ({ id: t, lista: tabela[t] }))} columns={[
-            { key: 'id', header: 'Tarefa', renderCell: (l) => TIPOS[l.id] },
+            { key: 'id', header: 'Tarefa', width: pixel(140), renderCell: (l) => TIPOS[l.id] },
             { key: 'lista', header: 'Modelos, na ordem em que são tentados', renderCell: (l) => opcoes(l.lista) },
           ]} />
         ) : <Text color="secondary">Carregando a tabela.</Text>}
@@ -113,10 +121,10 @@ function Proposta({ atual, proposta, opcoes, isDisabled, aoAplicar }: {
       <Heading level={4} accessibilityLevel={2}>Tabela proposta</Heading>
       <Text color="secondary">{mudancas === 0 ? 'A proposta é igual à tabela em uso.' : mudancas === 1 ? '1 tipo de tarefa muda.' : `${mudancas} tipos de tarefa mudam.`}</Text>
       <Table idKey="id" verticalAlign="top" data={linhas} columns={[
-        { key: 'id', header: 'Tarefa', renderCell: (l) => TIPOS[l.id] },
+        { key: 'id', header: 'Tarefa', width: pixel(140), renderCell: (l) => TIPOS[l.id] },
         { key: 'hoje', header: 'Hoje', renderCell: (l) => opcoes(l.hoje) },
         { key: 'nova', header: 'Proposta', renderCell: (l) => opcoes(l.nova) },
-        { key: 'muda', header: 'Situação', renderCell: (l) => (l.muda ? <Token size="sm" color="blue" label="Muda" /> : <Text type="supporting" color="secondary">Igual</Text>) },
+        { key: 'muda', header: 'Situação', width: pixel(100), renderCell: (l) => (l.muda ? <Token size="sm" color="blue" label="Muda" /> : <Text type="supporting" color="secondary">Igual</Text>) },
       ]} />
       {mudancas ? <HStack><Button label="Aplicar" variant="primary" isDisabled={isDisabled} onClick={aoAplicar} /></HStack> : null}
     </VStack>
@@ -127,30 +135,34 @@ function Resultados({ avaliacoes, modelos, versoes }: { avaliacoes: AvaliacaoMod
   const linhas = avaliacoes.map((a) => {
     const m = modelos.find((x) => x.provedor === a.provedor && x.modelo === a.modelo);
     const versao = a.provedor === 'claude' ? versoes[a.modelo] : undefined;
-    return { ...a, id: `${a.provedor}/${a.modelo}`, nome: m?.nome ?? a.modelo, versao, familia: m?.familia ?? (a.modelo.startsWith('gemini') ? 'gemini' as const : 'claude' as const) };
+    return { ...a, id: `${a.provedor}/${a.modelo}`, ...separar(versao ? nomeModelo(versao) : m?.nome ?? a.modelo), versao, familia: m?.familia ?? (a.modelo.startsWith('gemini') ? 'gemini' as const : 'claude' as const) };
   });
   type Linha = (typeof linhas)[number];
   const maiores = Object.fromEntries(TIPOS_TAREFA.map((t) => [t, Math.max(...linhas.map((l) => l.notas[t]))])) as Record<TipoTarefa, number>;
   const modelo = (l: Linha) => (
-    <HStack gap={1.5} vAlign="center">
+    <HStack gap={2} vAlign="center">
       <Logo de={l.familia} />
-      <Text weight="medium">{l.nome}</Text>
-      {l.provedor === 'agy' ? <Logo de="antigravity" tamanho={14} rotulo="via Antigravity" /> : null}
+      <VStack>
+        <Text weight="medium">{l.nome}</Text>
+        {l.esforco || l.provedor === 'agy' ? (
+          <Text type="supporting" color="secondary">{[l.esforco && `esforço ${l.esforco}`, l.provedor === 'agy' && 'via Antigravity'].filter(Boolean).join(', ')}</Text>
+        ) : null}
+      </VStack>
     </HStack>
   );
 
   return (
     <VStack gap={3}>
       <Heading level={4} accessibilityLevel={2}>Resultado por modelo</Heading>
-      <Text color="secondary">Notas de 0 a 10, com a maior de cada coluna em negrito. Gasto de cota vai de 1 (quase nada) a 5 (muito).</Text>
+      <Text color="secondary">Notas de 0 a 10, com a maior de cada coluna em negrito. A cota mostra quanto o modelo gasta, de 1 (quase nada) a 5 (muito).</Text>
       <Table idKey="id" density="compact" data={linhas} columns={[
-        { key: 'nome', header: 'Modelo', renderCell: modelo },
+        { key: 'nome', header: 'Modelo', width: proportional(1, { minWidth: 215 }), renderCell: modelo },
         ...TIPOS_TAREFA.map((t) => ({
-          key: t, header: TIPOS[t], align: 'end' as const,
+          key: t, header: t === 'implementacao' ? 'Código' : TIPOS[t], align: 'end' as const, width: pixel(LARGURAS[t]),
           renderCell: (l: Linha) => <Text hasTabularNumbers weight={linhas.length > 1 && l.notas[t] === maiores[t] ? 'bold' : 'normal'}>{numero(l.notas[t])}</Text>,
         })),
-        { key: 'custo', header: 'Gasto de cota', align: 'end', renderCell: (l) => <Text hasTabularNumbers>{`${numero(l.custo)} de 5`}</Text> },
-        { key: 'teste', header: 'Teste prático', renderCell: (l) => <Text hasTabularNumbers>{l.teste ? `${l.teste.acertos} de ${l.teste.total} certas em ${l.teste.segundos} s` : 'Sem teste'}</Text> },
+        { key: 'custo', header: 'Cota', align: 'end', width: pixel(74), renderCell: (l) => <Text hasTabularNumbers>{`${numero(l.custo)} de 5`}</Text> },
+        ...(linhas.some((l) => l.teste) ? [{ key: 'teste', header: 'Teste prático', width: pixel(170), renderCell: (l: Linha) => <Text hasTabularNumbers>{l.teste ? `${l.teste.acertos} de ${l.teste.total} em ${l.teste.segundos} s` : 'Sem teste'}</Text> }] : []),
       ]} />
       <List hasDividers edge="flush" header={<Text type="label">O que a pesquisa achou</Text>}>
         {linhas.map((l) => (

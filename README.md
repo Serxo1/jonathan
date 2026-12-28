@@ -31,10 +31,11 @@ Mesmo sozinho, ele chama você quando algo custa dinheiro, publica ou expõe dad
 
 ## Como funciona
 
-1. **Brainstorm**: um facilitador questiona a ideia e a transforma em um resumo de projeto.
-2. **Equipe**: o app propõe agentes sob medida e procura skills e MCPs em catálogos públicos. No modo "Eu aprovo", nada é instalado sem você ler. Sozinho, ele só instala skills publicadas pela empresa dona da tecnologia e que passam em uma checagem de segurança.
-3. **Arquiteto**: classifica a fase do projeto, recomenda decisões com alternativas e fontes, mantém o desenho do sistema e propõe um plano.
-4. **Quadro**: cada tarefa de código roda em uma cópia isolada (worktree), várias ao mesmo tempo, neste ciclo:
+Tudo acontece em uma conversa. Você pede do seu jeito, e o app chama quem for preciso:
+
+1. **Entender**: se a ideia ainda está vaga, um facilitador faz perguntas, uma por vez, e fecha um resumo. Um pedido claro pula esta etapa.
+2. **Planejar**: o arquiteto avalia a fase do projeto, recomenda decisões com alternativas e fontes, mantém o desenho do sistema e propõe um plano. Se o projeto pede, o app sugere agentes e skills sob medida. No modo "Eu aprovo", nada é instalado sem você ler. Sozinho, ele só instala skills publicadas pela empresa dona da tecnologia e que passam em uma checagem de segurança.
+3. **Construir**: cada tarefa de código roda em uma cópia isolada (worktree), várias ao mesmo tempo, neste ciclo:
 
    ```mermaid
    flowchart LR
@@ -46,19 +47,23 @@ Mesmo sozinho, ele chama você quando algo custa dinheiro, publica ou expõe dad
      I -. não passou depois de algumas rodadas .-> P[O arquiteto ou você decide]
    ```
 
-5. **Entrega**: o plano inteiro é verificado junto. Só então ele é juntado na sua branch ou vira um PR.
+4. **Entregar**: o plano inteiro é verificado junto. Só então ele é juntado na sua branch ou vira um PR.
 
 Se a cota de um modelo acaba ou ele falha, a tarefa passa para o próximo da tabela. A tabela pode ser montada pelo próprio app, que pesquisa e testa os modelos que você tem.
 
 ## Testes na tela e artefatos
 
-Quando uma tarefa muda algo visível, um agente escreve roteiros de uso (clicar, preencher, conferir, mudar para tela de celular). O app executa cada um em um navegador isolado, sem internet, e guarda as fotos. O que falha volta para o agente. O que passa vira teste permanente e roda de novo nos próximos planos, sem gastar cota.
+Quando uma tarefa muda algo visível, um agente escreve roteiros de uso (clicar, preencher, conferir, mudar para tela de celular). O app executa cada um em um navegador isolado, sem internet, e guarda as fotos. Você vê a página ao vivo enquanto o agente a usa. O que falha volta para o agente. O que passa vira teste permanente e roda de novo nos próximos planos, sem gastar cota.
 
 Os agentes também criam páginas, documentos e diagramas. Tudo fica em **Artefatos**.
 
 ## Verificações no seu computador
 
-Em "Código e verificações" você escolhe os comandos (testes, tipos, build) que rodam em toda tarefa. Sozinho, o app usa os que o projeto já tem. Eles rodam isolados pelo sandbox do macOS, sem internet, salvo se você permitir. Assim, as tentativas dos agentes não gastam minutos do GitHub Actions, e cada plano vira um PR só. O resultado vai no PR e no status `jonathan/verificacoes` do commit.
+Em Ajustes você escolhe os comandos (testes, tipos, build) que rodam em toda tarefa. Sozinho, o app usa os que o projeto já tem. Eles rodam isolados pelo sandbox do macOS, sem internet, salvo se você permitir. Assim, as tentativas dos agentes não gastam minutos do GitHub Actions, e cada plano vira um PR só. O resultado vai no PR e no status `jonathan/verificacoes` do commit.
+
+## Suas máquinas
+
+Se você usa [Tailscale](https://tailscale.com), as suas outras máquinas aparecem em Ajustes. Por enquanto o app só as lista e confere se a porta de SSH atende: não entra em nenhuma. Mandar trabalho para elas, como tarefas que pedem GPU, é o próximo passo.
 
 ## Memória e travas
 

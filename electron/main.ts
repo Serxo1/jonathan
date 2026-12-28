@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, session, shell } from 'electron';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, realpathSync, statSync } from 'node:fs';
@@ -18,6 +18,7 @@ import { ambienteClaude, claude } from '../core/provedores/claude.ts';
 import { Recursos } from '../core/recursos.ts';
 import { Setup } from '../core/setup.ts';
 import { TIPOS_TAREFA, type EstadoProvedor, type Ritmo, type TabelaModelos, type Workspace } from '../core/tipos.ts';
+import { listarMaquinas } from '../core/maquinas.ts';
 import { encerrarServidores } from '../core/servidor.ts';
 import { encerrarVerificacoes } from '../core/verificacoes.ts';
 import { Artefatos } from '../core/artefatos.ts';
@@ -112,7 +113,7 @@ function motor(id: unknown): Motor {
   if (!w) throw new Error('Workspace não encontrado.');
   let m = motores.get(w.id);
   if (!m) {
-    m = new Motor(w, { executor, recursos, equipeInicial: EQUIPE, dados: app.getPath('userData'), pessoais, avisar: (r) => janela?.webContents.send('mudou', r), abrirPagina, notificar });
+    m = new Motor(w, { executor, recursos, equipeInicial: EQUIPE, dados: app.getPath('userData'), pessoais, avisar: (r) => janela?.webContents.send('mudou', r), abrirPagina, aoVivo, notificar });
     motores.set(w.id, m);
   }
   return m;
@@ -155,7 +156,12 @@ const api: { [K in keyof Api]: (...args: unknown[]) => unknown } = {
   },
   abrir: async (id) => { const m = motor(id); await m.pronto; return m.retrato(); },
   // A leitura de cota corre em paralelo: esperar por ela deixaria a tela sem resposta.
-  conversar: (id, t, anexos) => { preparar(); return motor(id).conversar(texto(t), 'usuario', Array.isArray(anexos) ? anexos.slice(0, 20).map((a) => texto(a, 300)) : []); },
+  async conversar(id, t, anexos, para) {
+    preparar();
+    const m = motor(id);
+    await m.conversar(texto(t), 'usuario', Array.isArray(anexos) ? anexos.slice(0, 20).map((a) => texto(a, 300)) : [], para === 'arquiteto' || para === 'facilitador' ? para : undefined);
+    void m.talvezProporEquipe().catch(() => { /* a equipe inicial dá conta */ });
+  },
   anexar(id, nome, bytes) {
     if (!(bytes instanceof Uint8Array)) throw new Error('Arquivo inválido.');
     return motor(id).anexar(texto(nome, 300), bytes);
@@ -171,9 +177,13 @@ const api: { [K in keyof Api]: (...args: unknown[]) => unknown } = {
   pararConversa: (id) => motor(id).pararConversa(),
   decidir: (id, m, i, aceita) => motor(id).decidir(texto(m), Number(i), aceita === true),
   aprovarPlano: (id, m) => { preparar(); return motor(id).aprovarPlano(texto(m)); },
-  brainstormar: (id, t) => { preparar(); return motor(id).brainstormar(texto(t)); },
-  pararBrainstorm: (id) => motor(id).pararBrainstorm(),
-  aceitarResumo: (id, m) => motor(id).aceitarResumo(texto(m)),
+  async aceitarResumo(id, m) {
+    preparar();
+    const alvo = motor(id);
+    await alvo.aceitarResumo(texto(m));
+    void alvo.talvezProporEquipe().catch(() => {});
+  },
+  maquinas: () => listarMaquinas(),
   proporEquipe: (id) => { preparar(); return motor(id).proporEquipe(); },
   criarAgente: (id, nome) => motor(id).criarAgente(texto(nome)),
   lerSkill: (id, s) => motor(id).lerSkill(texto(s)),
@@ -230,6 +240,13 @@ const api: { [K in keyof Api]: (...args: unknown[]) => unknown } = {
   },
   mostrarModelos: () => shell.showItemInFolder(dados('modelos.json')),
 };
+
+/** Um quadro pequeno por ação: basta para acompanhar e não pesa. */
+function aoVivo(projeto: string, tarefa: string, titulo: string, passo: string, png?: Uint8Array) {
+  if (!janela) return;
+  const imagem = png && `data:image/jpeg;base64,${nativeImage.createFromBuffer(Buffer.from(png)).resize({ width: 720 }).toJPEG(70).toString('base64')}`;
+  janela.webContents.send('aoVivo', { projeto, tarefa, titulo, passo, imagem });
+}
 
 /** Só interrompe quem não está olhando. */
 function notificar(titulo: string, corpo: string) {

@@ -10,34 +10,36 @@ import { Markdown } from '@astryxdesign/core/Markdown';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { Token } from '@astryxdesign/core/Token';
-import type { Diagnostico, Mensagem, Pergunta, Retrato } from '../core/tipos.ts';
-import type { Pedir } from './App.tsx';
+import type { Diagnostico, Mensagem, Retrato } from '../core/tipos.ts';
+import type { IrPara, Pedir } from './App.tsx';
+import { Andamento } from './Andamento.tsx';
 import { CartaoDecisao } from './Decisoes.tsx';
 import { Avatar } from './Avatar.tsx';
 import { Campo, nomeDoAnexo } from './Campo.tsx';
 import { Escolha } from './Escolha.tsx';
 import { NomeModelo } from './Logo.tsx';
-import { useState } from 'react';
-import { api, chamadas, FASES, guardarRascunho, lerRascunho, responderNoTexto } from './util.ts';
+import { CartaoResumo, Ideias } from './Entender.tsx';
+import { comIdeias, Perguntas, PerguntasFeitas } from './Perguntas.tsx';
+import { api, chamadas, FASES } from './util.ts';
 
+/** Quem pede para pensar a ideia fala com o facilitador, em qualquer modo ou momento. */
+const PARA_PENSAR = ['Tenho uma ideia, mas ainda está solta.', 'Quero pensar melhor antes de construir:'];
 const SUGESTOES = [
+  'Tenho uma ideia, mas ainda está solta. Me ajude a dar forma a ela.',
   'Analise este projeto e diga em que fase ele está.',
-  'Tenho uma ideia nova e quero validar com um MVP.',
   'O que eu deveria melhorar primeiro aqui?',
 ];
 
-export function Arquiteto({ retrato, pedir, irAoQuadro, verArquitetura, verArtefatos }: { retrato: Retrato; pedir: Pedir; irAoQuadro: () => void; verArquitetura: () => void; verArtefatos: () => void }) {
+export function Conversa({ retrato, pedir, irPara }: { retrato: Retrato; pedir: Pedir; irPara: IrPara }) {
   const { workspace, estado, arquitetoPensando } = retrato;
-  const [vez, setVez] = useState(0); // recria o campo quando o rascunho muda por fora
+  const pensa = retrato.quemPensa ?? 'arquiteto';
   const atividade = retrato.atividades.arquiteto ?? [];
   const ultima = estado.mensagens.at(-1)?.id;
 
-  const enviar = (texto: string, anexos: string[] = []) => pedir(api.conversar(workspace.id, texto, anexos));
-  // Uma pergunta só: a resposta já vai. Com várias, junta tudo para a pessoa enviar de uma vez.
-  const responder = (p: Pergunta, opcao: string, sozinha: boolean) => {
-    if (sozinha && !lerRascunho(workspace.id).trim()) void enviar(`${p.pergunta} ${opcao}`);
-    else { guardarRascunho(workspace.id, responderNoTexto(lerRascunho(workspace.id), p.pergunta, opcao)); setVez((v) => v + 1); }
-  };
+  const ultimoResumo = estado.mensagens.findLast((m) => m.resumo)?.id;
+  const enviar = (texto: string, anexos: string[] = []) => pedir(api.conversar(workspace.id, texto, anexos, PARA_PENSAR.some((p) => texto.startsWith(p)) ? 'facilitador' : undefined));
+  const aberta = estado.mensagens.at(-1);
+  const perguntas = (aberta?.autor === 'arquiteto' || aberta?.autor === 'facilitador') && !arquitetoPensando ? comIdeias(aberta.perguntas, aberta.ideias) : [];
 
   return (
     <VStack height="100%">
@@ -45,7 +47,7 @@ export function Arquiteto({ retrato, pedir, irAoQuadro, verArquitetura, verArtef
         style={{ flex: 1, minHeight: 0 }}
         composer={
           <VStack gap={2}>
-            {!estado.modoEscolhido && !retrato.paraConferir.length ? (
+            {!estado.modoEscolhido && !retrato.paraConferir.length && !perguntas.length ? (
               <VStack width="100%" maxWidth={820} style={{ marginInline: 'auto' }}>
                 <Escolha titulo="Como você quer trabalhar neste projeto?"
                   opcoes={[
@@ -53,21 +55,29 @@ export function Arquiteto({ retrato, pedir, irAoQuadro, verArquitetura, verArtef
                     { rotulo: 'Eu aprovo cada passo', linha: 'Ele espera seu ok em cada decisão, plano e entrega. Dá para trocar quando quiser, embaixo do campo de texto.', escolher: () => void pedir(api.escolherModo(workspace.id, 'acompanhar')) },
                   ]} />
               </VStack>
+            ) : perguntas.length ? (
+              <VStack width="100%" maxWidth={820} style={{ marginInline: 'auto' }}><Perguntas key={aberta!.id} id={aberta!.id} perguntas={perguntas} enviar={enviar} /></VStack>
             ) : null}
-            <Campo key={vez} retrato={retrato} pedir={pedir} enviar={enviar} />
+            {estado.conduz && !arquitetoPensando ? (
+              <HStack gap={2} vAlign="center" hAlign="center">
+                <Text type="supporting" color="secondary">Ainda dando forma à ideia.</Text>
+                <Button size="sm" variant="ghost" label="Ir direto ao plano" onClick={() => void pedir(api.conversar(workspace.id, 'Pode ir direto ao plano com o que já conversamos. Assuma o que faltar e me diga o que assumiu.', [], 'arquiteto'))} />
+              </HStack>
+            ) : null}
+            <Campo retrato={retrato} pedir={pedir} enviar={enviar} />
           </VStack>
         }
         emptyState={
           <EmptyState
             title="O que vamos construir?"
-            description="O arquiteto lê o projeto, entende a fase em que ele está e recomenda o próximo passo."
+            description="Peça do seu jeito, vago ou detalhado. Eu chamo quem for preciso: para pensar a ideia, planejar, construir e testar."
             actions={<VStack gap={2}>{SUGESTOES.map((s) => <Button key={s} label={s} onClick={() => void enviar(s)} />)}</VStack>}
           />
         }>
         {estado.mensagens.length ? (
           <ChatMessageList isStreaming={arquitetoPensando} style={{ width: '100%', maxWidth: 820, marginInline: 'auto' }}>
             {estado.mensagens.map((m) => m.autor === 'app' ? (
-              <ChatSystemMessage key={m.id}>{m.texto.split('\n')[0]}</ChatSystemMessage>
+              <ChatSystemMessage key={m.id}>{m.texto.split(/\n| Olhe o projeto como está| O app rodou no conjunto/)[0]}</ChatSystemMessage>
             ) : m.autor === 'usuario' ? (
               <ChatMessage key={m.id} sender="user">
                 <ChatMessageBubble>
@@ -78,7 +88,7 @@ export function Arquiteto({ retrato, pedir, irAoQuadro, verArquitetura, verArtef
                 </ChatMessageBubble>
               </ChatMessage>
             ) : (
-              <ChatMessage key={m.id} sender="assistant" name="Arquiteto" avatar={<Avatar nome="arquiteto" humor={m.erro ? 'duvida' : m.id === ultima ? 'feliz' : 'esperando'} familia={m.familia} tamanho={32} />}>
+              <ChatMessage key={m.id} sender="assistant" name={m.autor === 'facilitador' ? 'Facilitador' : 'Arquiteto'} avatar={<Avatar nome={m.autor} humor={m.erro ? 'duvida' : m.id === ultima ? 'feliz' : 'esperando'} familia={m.familia} tamanho={32} />}>
                 {m.erro ? (
                   <Banner status="warning" title={m.texto} />
                 ) : (
@@ -86,24 +96,23 @@ export function Arquiteto({ retrato, pedir, irAoQuadro, verArquitetura, verArtef
                     <VStack gap={4}>
                       <Markdown density="compact" headingLevelStart={3}>{m.texto}</Markdown>
                       {m.diagnostico ? <CartaoDiagnostico d={m.diagnostico} /> : null}
-                      {m.artefatos?.length ? <HStack gap={3} vAlign="center"><Text color="secondary">{m.artefatos.length === 1 ? 'Fiz uma peça para você ver.' : `Fiz ${m.artefatos.length} peças para você ver.`}</Text><Button size="sm" label="Ver artefatos" onClick={verArtefatos} /></HStack> : null}
-                      {m.arquiteturaMudou ? <HStack gap={3} vAlign="center"><Text color="secondary">Atualizei o desenho do sistema.</Text><Button size="sm" label="Ver arquitetura" onClick={verArquitetura} /></HStack> : null}
-                      {m.perguntas?.map((p) => (
-                        <Escolha key={p.pergunta} titulo={p.pergunta} porque={p.porque}
-                          opcoes={m.id === ultima ? p.opcoes.map((o) => ({ rotulo: o, escolher: () => responder(p, o, m.perguntas!.length === 1) })) : []} />
-                      ))}
+                      {m.artefatos?.length ? <HStack gap={3} vAlign="center"><Text color="secondary">{m.artefatos.length === 1 ? 'Fiz uma peça para você ver.' : `Fiz ${m.artefatos.length} peças para você ver.`}</Text><Button size="sm" label="Ver artefatos" onClick={() => irPara('artefatos')} /></HStack> : null}
+                      {m.arquiteturaMudou ? <HStack gap={3} vAlign="center"><Text color="secondary">Atualizei o desenho do sistema.</Text><Button size="sm" label="Ver arquitetura" onClick={() => irPara('arquitetura')} /></HStack> : null}
+                      {m.perguntas?.length && m.id !== ultima ? <PerguntasFeitas perguntas={m.perguntas} /> : null}
+                      {m.ideias?.length ? <Ideias ideias={m.ideias} /> : null}
+                      {m.resumo ? <CartaoResumo m={m} retrato={retrato} pedir={pedir} ultimo={m.id === ultimoResumo} /> : null}
                       {m.decisoes?.map((d, i) => (
                         <CartaoDecisao key={d.titulo} d={d} aoDecidir={(aceita) => void pedir(api.decidir(workspace.id, m.id, i, aceita))} />
                       ))}
-                      {m.plano ? <CartaoPlano m={m} aoAprovar={() => void pedir(api.aprovarPlano(workspace.id, m.id)).then((ok) => { if (ok) irAoQuadro(); })} /> : null}
+                      {m.plano?.criadas ? <Andamento plano={m.plano} retrato={retrato} pedir={pedir} irPara={irPara} /> : m.plano ? <CartaoPlano m={m} aoAprovar={() => void pedir(api.aprovarPlano(workspace.id, m.id))} /> : null}
                     </VStack>
                   </ChatMessageBubble>
                 )}
               </ChatMessage>
             ))}
             {arquitetoPensando ? (
-              <ChatMessage sender="assistant" name="Arquiteto" avatar={<Avatar nome="arquiteto" humor="trabalhando" tamanho={32} />}>
-                <HStack gap={2} vAlign="center"><Spinner size="sm" aria-label="Trabalhando" /><Text color="secondary">Lendo o projeto e pesquisando</Text></HStack>
+              <ChatMessage sender="assistant" name={pensa === 'facilitador' ? 'Facilitador' : 'Arquiteto'} avatar={<Avatar nome={pensa} humor="trabalhando" tamanho={32} />}>
+                <HStack gap={2} vAlign="center"><Spinner size="sm" aria-label="Trabalhando" /><Text color="secondary">{pensa === 'facilitador' ? 'Pensando na sua ideia' : 'Lendo o projeto e pesquisando'}</Text></HStack>
                 {atividade.length ? <ChatToolCalls calls={chamadas(atividade, true)} /> : null}
               </ChatMessage>
             ) : null}

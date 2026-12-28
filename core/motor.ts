@@ -6,7 +6,7 @@ import { arquiteturaEmMarkdown } from './arquitetura.ts';
 import { Artefatos, conferirArtefatos, ESQUEMA_ARTEFATOS } from './artefatos.ts';
 import { conferirPlano, conferirResposta, esquemaArquiteto, promptArquiteto } from './arquiteto.ts';
 import { conferirJuizo, conferirResgate, COTA_MINIMA, ESQUEMA_CRITICA, ESQUEMA_JUIZO, ESQUEMA_RESGATE, MAX_PLANOS, MAX_RESGATES, promptCritica, promptJuizo, promptResgate, type Resgate } from './autonomia.ts';
-import { agenteEmMarkdown, aplicarEscolha, conferirBrainstorm, conferirEquipe, ESQUEMA_BRAINSTORM, ESQUEMA_EQUIPE, ESQUEMA_ESCOLHA, peneirar, promptBrainstorm, promptEquipe, promptEscolha, resumoEmMarkdown } from './brainstorm.ts';
+import { ESQUEMA_BRAINSTORM, ESQUEMA_EQUIPE, ESQUEMA_ESCOLHA, ESQUEMA_TRIAGEM, agenteEmMarkdown, aplicarEscolha, conferirBrainstorm, conferirEquipe, conferirTriagem, peneirar, promptBrainstorm, promptEquipe, promptEscolha, promptTriagem, resumoEmMarkdown } from './brainstorm.ts';
 import { avaliarTexto, baixarSkill, buscarMcps, buscarSkills, instalarSkill, limparTermo, listarOficiais, listarSkills, removerSkill, type Busca } from './catalogo.ts';
 import { SemModelo, type Executor } from './executor.ts';
 import { gravar, Loja } from './loja.ts';
@@ -16,7 +16,7 @@ import { lerSinais } from './projeto.ts';
 import type { Pagina } from './roteiro.ts';
 import type { Recursos } from './recursos.ts';
 import { Travas } from './travas.ts';
-import type { Agente, Atividade, Autonomia, ConfigProjeto, Diferenca, Estado, Familia, Memoria, Mensagem, MensagemBrainstorm, PlanoEmCurso, ResultadoTarefa, Retrato, SkillEncontrada, SkillInstalada, Tarefa, Verificacao, Workspace } from './tipos.ts';
+import type { Agente, Atividade, Autonomia, ConfigProjeto, Diferenca, Estado, Familia, Memoria, Mensagem, PlanoEmCurso, ResultadoTarefa, Retrato, SkillEncontrada, SkillInstalada, Tarefa, Verificacao, Workspace } from './tipos.ts';
 import { sugerirVerificacoes, validarVerificacoes } from './verificacoes.ts';
 
 /** Quantas vezes uma tarefa espera a cota sozinha antes de pedir ajuda. */
@@ -109,6 +109,7 @@ export interface Contexto {
   avisar: (r: Retrato) => void;
   /** Abre uma página no navegador isolado. Ausente fora do app. */
   abrirPagina?: (url: string) => Promise<Pagina>;
+  aoVivo?: (projeto: string, tarefa: string, titulo: string, passo: string, png?: Uint8Array) => void;
   /** Avisa a pessoa mesmo com a janela fechada. */
   notificar?: (titulo: string, texto: string) => void;
 }
@@ -126,12 +127,14 @@ export class Motor {
   private travas: Travas;
   private artefatos: Artefatos;
   private fazendo: string | undefined;
+  private quemPensa: 'arquiteto' | 'facilitador' = 'arquiteto';
   private paraJulgar = new Set<string>();
   private julgando = false;
+  private tentouEquipe = false;
   private resgates = new Map<string, AbortController>();
   /** Quantas vezes a pessoa pausou: quem estava no meio de um passo percebe que foi parado. */
   private pausas = 0;
-  private conversas = new Map<'arquiteto' | 'brainstorm' | 'equipe' | 'missao', AbortController>();
+  private conversas = new Map<'arquiteto' | 'equipe' | 'missao', AbortController>();
   private execucoes = new Map<string, AbortController>();
   private fundo = new AbortController();
   private atividades: Record<string, Atividade[]> = {};
@@ -185,6 +188,7 @@ export class Motor {
         return id;
       },
       ...(this.cx.abrirPagina && { abrirPagina: this.cx.abrirPagina }),
+      ...(this.cx.aoVivo && { aoVivo: (tarefa, titulo, passo, png) => this.cx.aoVivo!(this.workspace.id, tarefa, titulo, passo, png) }),
     };
   }
 
@@ -253,7 +257,7 @@ export class Motor {
     const d = this.lerDisco();
     return {
       workspace: this.workspace, estado: this.estado, agentes: d.agentes, paraConferir: this.paraConferir, problema: this.problema,
-      arquitetoPensando: this.conversas.has('arquiteto'), brainstormPensando: this.conversas.has('brainstorm'), equipePensando: this.conversas.has('equipe'),
+      arquitetoPensando: this.conversas.has('arquiteto'), ...(this.conversas.has('arquiteto') && { quemPensa: this.quemPensa }), equipePensando: this.conversas.has('equipe'),
       git: this.oficina.estadoGit, config: this.config, skills: d.skills, memorias: d.memorias, travas: d.travas, artefatos: d.artefatos, fazendo: this.fazendo,
       roteiros: Object.entries(this.estado.roteiros ?? {}).filter(([, r]) => !r.ate).map(([id, r]) => ({ id, titulo: r.titulo })),
       maquina: this.cx.recursos.estado(), atividades: this.atividades,
@@ -318,7 +322,7 @@ export class Motor {
   // ---------- conversas ----------
 
   /** Uma conversa de cada tipo por vez, com botão de parar e registro do que está sendo feito. */
-  private async conversa<T>(qual: 'arquiteto' | 'brainstorm' | 'equipe', chave: string, fazer: (sinal: AbortSignal) => Promise<T>): Promise<T> {
+  private async conversa<T>(qual: 'arquiteto' | 'equipe', chave: string, fazer: (sinal: AbortSignal) => Promise<T>): Promise<T> {
     const controle = new AbortController();
     this.conversas.set(qual, controle);
     this.atividades[chave] = [];
@@ -329,13 +333,16 @@ export class Motor {
     }
   }
 
-  /** `autor` app: o próprio Jonathan dando sequência à missão. */
-  async conversar(texto: string, autor: 'usuario' | 'app' = 'usuario', anexos: string[] = []) {
+  /** `autor` app: o próprio Jonathan dando sequência. `para` força quem responde; sem ele, o app decide. */
+  async conversar(texto: string, autor: 'usuario' | 'app' = 'usuario', anexos: string[] = [], para?: 'arquiteto' | 'facilitador') {
     if (this.conversas.has('arquiteto')) throw new Error('O arquiteto ainda está respondendo.');
     if (!anexos.every((a) => this.loja.temAnexo(a))) throw new Error('Um dos anexos não está mais no projeto. Anexe de novo.');
     this.exigirEquipe();
     const sistema = this.instrucoes(ARQUITETO);
-    if (autor === 'usuario') this.estado.missao = { pedido: texto, planos: 0, criticado: false, situacao: 'planejando' };
+    // Uma resposta que falhou ou foi interrompida não conta: o pedido ainda é o primeiro.
+    const primeira = !this.estado.mensagens.some((m) => m.autor !== 'usuario' && !m.erro);
+    // Respostas ao facilitador e o atalho para o plano continuam o mesmo pedido.
+    if (autor === 'usuario') this.estado.missao = this.estado.missao && (this.estado.conduz || para === 'arquiteto') ? { ...this.estado.missao, situacao: 'planejando' } : { pedido: texto, planos: 0, criticado: false, situacao: 'planejando' };
     this.estado.mensagens.push({ id: randomUUID(), autor, texto, em: new Date().toISOString(), ...(anexos.length && { anexos }) });
     let resposta: Mensagem | undefined;
     const responder = (m: Partial<Mensagem> & { texto: string }) =>
@@ -343,6 +350,9 @@ export class Motor {
 
     await this.conversa('arquiteto', ARQUITETO, async (sinal) => {
       try {
+        this.quemPensa = await this.quemResponde(texto, autor, primeira, para, sinal);
+        if (this.quemPensa === 'facilitador') { this.estado.conduz = 'facilitador'; this.mudou(); resposta = await this.facilitar(texto, sinal); return; }
+        delete this.estado.conduz;
         const nomes = this.equipe.map((a) => a.nome);
         let novos: Aprendizado[] = [];
         let vistos: unknown;
@@ -374,7 +384,7 @@ export class Motor {
         responder({ texto: sinal.aborted ? 'Resposta interrompida.' : `Não consegui responder: ${(e as Error).message}`, erro: true });
       }
     });
-    if (this.autonomo && !this.fechado) {
+    if (this.autonomo && !this.fechado && this.quemPensa === 'arquiteto') {
       if (resposta) void this.seguir(resposta.id);
       else this.chamarPessoa(this.estado.mensagens.at(-1)?.texto ?? 'O arquiteto não respondeu.');
     }
@@ -385,11 +395,12 @@ export class Motor {
     if (!this.estado.mensagens.length) return;
     this.loja.guardarConversa(this.estado.mensagens);
     this.estado.mensagens = [];
+    delete this.estado.conduz;
     // Uma missão em execução continua: ela depende do quadro, não da conversa.
     if (this.estado.missao?.situacao !== 'executando') delete this.estado.missao;
     this.mudou();
   }
-  pararConversa() { this.conversas.get('arquiteto')?.abort(); this.pararMissao(); }
+  pararConversa() { this.conversas.get('arquiteto')?.abort(); this.conversas.get('equipe')?.abort(); this.pararMissao(); }
   private pararMissao() {
     this.conversas.get('missao')?.abort();
     for (const c of this.resgates.values()) c.abort();
@@ -411,41 +422,60 @@ export class Motor {
     this.aceitarDocumento('arquitetura.md');
   }
 
-  async brainstormar(texto: string) {
-    if (this.conversas.has('brainstorm')) throw new Error('O facilitador ainda está respondendo.');
-    this.exigirEquipe();
-    const conversa = this.estado.brainstorm ??= [];
-    conversa.push({ id: randomUUID(), autor: 'usuario', texto, em: new Date().toISOString() });
-    const responder = (m: Partial<MensagemBrainstorm> & { texto: string }) => conversa.push({ id: randomUUID(), autor: 'facilitador', em: new Date().toISOString(), ...m });
-    await this.conversa('brainstorm', FACILITADOR, async (sinal) => {
-      try {
-        const feito = await this.cx.executor.executar({
-          tipo: 'arquitetura', sistema: this.instrucoes(FACILITADOR), esquema: ESQUEMA_BRAINSTORM,
-          prompt: [promptBrainstorm(this.estado, lerSinais(this.workspace.pasta)), this.memoriaPara(texto)].filter(Boolean).join('\n\n'),
-          projeto: this.workspace.pasta, acesso: 'leitura', web: true, sinal, conferir: conferirBrainstorm, aoAgir: (a) => this.registrar(FACILITADOR, a),
-        });
-        const r = feito.dados as ReturnType<typeof conferirBrainstorm>;
-        responder({
-          texto: r.resposta, modelo: feito.modelo, familia: feito.opcao.familia, provedor: feito.opcao.provedor,
-          ...(r.perguntas.length && { perguntas: r.perguntas }), ...(r.ideias.length && { ideias: r.ideias }), ...(r.resumo && { resumo: r.resumo }),
-        });
-      } catch (e) {
-        responder({ texto: sinal.aborted ? 'Resposta interrompida.' : `Não consegui responder: ${(e as Error).message}`, erro: true });
-      }
-    });
+  /** A pessoa só fala com o Jonathan; quem atende é problema dele. */
+  private async quemResponde(texto: string, autor: 'usuario' | 'app', primeira: boolean, para: 'arquiteto' | 'facilitador' | undefined, sinal: AbortSignal): Promise<'arquiteto' | 'facilitador'> {
+    if (para) return para;
+    if (autor === 'app') return 'arquiteto';
+    if (this.estado.conduz) return this.estado.conduz;
+    // Sozinho, ele assume e segue: uma rodada de perguntas pararia tudo à espera da pessoa.
+    if (this.autonomo) return 'arquiteto';
+    if (!primeira || this.estado.resumo || this.estado.diagnostico || this.estado.tarefas.length) return 'arquiteto';
+    try {
+      const feito = await this.cx.executor.executar({
+        tipo: 'simples', sistema: 'Você faz a triagem de pedidos. Responde só com quem deve atender.', esquema: ESQUEMA_TRIAGEM, prompt: promptTriagem(texto, lerSinais(this.workspace.pasta)),
+        projeto: this.workspace.pasta, acesso: 'leitura', web: false, sinal, conferir: (d) => ({ quem: conferirTriagem(d) }),
+      });
+      return feito.dados.quem;
+    } catch (e) { if (sinal.aborted) throw e; return 'arquiteto'; } // sem triagem, ele sabe perguntar
   }
-  pararBrainstorm() { this.conversas.get('brainstorm')?.abort(); }
+  private async facilitar(texto: string, sinal: AbortSignal): Promise<Mensagem> {
+    const feito = await this.cx.executor.executar({
+      tipo: 'arquitetura', sistema: this.instrucoes(FACILITADOR), esquema: ESQUEMA_BRAINSTORM,
+      prompt: [promptBrainstorm(this.estado, lerSinais(this.workspace.pasta)), this.memoriaPara(texto)].filter(Boolean).join('\n\n'),
+      projeto: this.workspace.pasta, acesso: 'leitura', web: true, sinal, conferir: conferirBrainstorm, aoAgir: (a) => this.registrar(ARQUITETO, { ...a, de: FACILITADOR }),
+    });
+    const r = feito.dados as ReturnType<typeof conferirBrainstorm>;
+    const m: Mensagem = {
+      id: randomUUID(), autor: 'facilitador', em: new Date().toISOString(), texto: r.resposta, modelo: feito.modelo, familia: feito.opcao.familia, provedor: feito.opcao.provedor,
+      ...(r.perguntas.length && { perguntas: r.perguntas }), ...(r.ideias.length && { ideias: r.ideias }), ...(r.resumo && { resumo: r.resumo }),
+    };
+    this.estado.mensagens.push(m);
+    if (this.estado.missao) this.estado.missao.situacao = 'parada'; // agora é a vez da pessoa
+    return m;
+  }
+  /** Fecha a etapa de entender. O arquiteto continua daqui sem a pessoa precisar chamá-lo. */
   aceitarResumo(idMensagem: string) {
-    const resumo = this.estado.brainstorm?.find((m) => m.id === idMensagem)?.resumo;
+    if (this.conversas.has('arquiteto')) throw new Error('Espere a resposta terminar.');
+    const resumo = this.estado.mensagens.find((m) => m.id === idMensagem)?.resumo;
     if (!resumo) throw new Error('Este resumo não está mais disponível.');
+    this.exigirEquipe();
     gravar(join(this.loja.pasta, 'projeto.md'), resumoEmMarkdown(resumo));
     this.aceitarDocumento('projeto.md');
     this.estado.resumo = resumo;
+    delete this.estado.conduz;
+    this.estado.missao = { pedido: `${resumo.proposta}\nPrimeira versão: ${resumo.escopoMvp.join('; ')}`, planos: 0, criticado: false, situacao: 'planejando' };
     this.mudou();
+    return this.conversar('Resumo aceito. Agora vem o plano da primeira versão.\n\nLeia .jonathan/projeto.md, avalie a fase e proponha as decisões e o plano.', 'app');
   }
 
   // ---------- equipe sob medida ----------
 
+  /** Uma vez por projeto, quando já há um plano para saber do que ele precisa. No modo sozinho, `seguir` cuida disso. */
+  async talvezProporEquipe() {
+    if (this.tentouEquipe || this.autonomo || this.fechado || this.estado.propostaEquipe || this.conversas.has('equipe') || !this.estado.mensagens.at(-1)?.plano) return;
+    this.tentouEquipe = true; // parada ou com erro, não insiste sozinha
+    await this.proporEquipe();
+  }
   async proporEquipe() {
     if (this.conversas.has('equipe')) throw new Error('A proposta de equipe já está sendo preparada.');
     this.exigirEquipe();
@@ -591,6 +621,7 @@ export class Motor {
           status: 'aguardando', orientacoes: [], arquivos: [], tentativas: [], ...(plano && { plano: plano.id }),
         });
       }
+      m.plano.criadas = [...novos.values()];
     } catch (e) {
       m.plano.estado = 'proposto';
       if (aberto) {
@@ -810,8 +841,11 @@ export class Motor {
     const cotas = [...this.cx.executor.roteador.cotas.values()].map((c) => c.restante).filter((n): n is number => n !== undefined);
     if (cotas.length && Math.max(...cotas) < COTA_MINIMA) return this.chamarPessoa('As cotas das suas assinaturas estão no fim. Parei antes de gastar o resto.');
     const abertura = canceladas.length === dele.length ? 'O plano parou: todas as tarefas foram canceladas.' : ultimo && ultimo.estado !== 'entregue' ? 'As tarefas terminaram.' : 'O plano terminou e foi entregue.';
-    const provas = ultimo?.estado === 'entregue' && ultimo.verificacoes?.length ? ` O app rodou no conjunto: ${ultimo.verificacoes.map((v) => `${v.nome} (${v.ok ? 'passou' : 'falhou'})`).join(', ')}.` : '';
-    void this.conversar(`${abertura}${provas}${canceladas.length ? ` Canceladas: ${canceladas.map((t) => `${t.id} (${t.motivo ?? 'sem motivo'})`).join('; ')}.` : ''} Olhe o projeto como está agora e compare com o pedido original: "${missao.pedido.slice(0, 1_500)}". Se falta algo do pedido, proponha o próximo plano. Se está atendido, encerre.`, 'app')
+    const v = ultimo?.estado === 'entregue' ? ultimo.verificacoes ?? [] : [];
+    const curto = v.length ? ` ${v.filter((x) => x.ok).length} de ${v.length} verificações passaram.` : '';
+    // Os nomes interessam ao arquiteto; na tela aparece só a primeira linha.
+    const provas = v.length ? `\n\nO app rodou no conjunto: ${v.map((x) => `${x.nome} (${x.ok ? 'passou' : 'falhou'})`).join(', ')}.` : '';
+    void this.conversar(`${abertura}${curto}${canceladas.length ? ` Canceladas: ${canceladas.map((t) => `${t.id} (${t.motivo ?? 'sem motivo'})`).join('; ')}.` : ''}${provas}\n\nOlhe o projeto como está agora e compare com o pedido original: "${missao.pedido.slice(0, 1_500)}". Se falta algo do pedido, proponha o próximo plano. Se está atendido, encerre.`, 'app')
       .catch((e: Error) => this.chamarPessoa(e.message));
   }
 
@@ -895,7 +929,9 @@ export class Motor {
 
   async iniciarGit() { await this.oficina.git.iniciar(); await this.oficina.olharGit(); this.mudou(); }
   sugerirVerificacoes(): Verificacao[] { return sugerirVerificacoes(this.workspace.pasta); }
-  configurar(c: any) {
+  /** Recebe só o que mudou: duas telas abertas não podem desfazer uma à outra. */
+  configurar(mudancas: any) {
+    const c = { ...this.config, ...mudancas };
     const rodadas = Number(c?.maxRodadas);
     if (!Number.isInteger(rodadas) || rodadas < 1 || rodadas > 10) throw new Error('O número de rodadas deve ficar entre 1 e 10.');
     const antes = this.autonomo;

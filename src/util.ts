@@ -6,18 +6,8 @@ import type { ChatToolCallItem } from '@astryxdesign/core/Chat';
 
 /** Textos ainda não enviados. Ficam fora dos componentes para sobreviver à troca de tela. */
 const rascunhos = new Map<string, string>();
-/** Soma ao que a pessoa já tinha escrito, sem repetir se ela clicar duas vezes. */
-export function somarAoRascunho(chave: string, texto: string) {
-  const atual = rascunhos.get(chave) ?? '';
-  if (!atual.endsWith(texto)) rascunhos.set(chave, atual ? `${atual}\n${texto}` : texto);
-}
-/** Troca a resposta anterior da mesma pergunta: mudar de ideia não pode mandar as duas. */
-export const responderNoTexto = (texto: string, pergunta: string, opcao: string) =>
-  [...texto.split('\n').filter((l) => l.trim() && !l.startsWith(`${pergunta} `)), `${pergunta} ${opcao}`].join('\n');
 /** Resultado da última entrega de cada projeto, para não se perder se a pessoa trocar de tela durante o envio. */
 export const entregas = new Map<string, string>();
-export const guardarRascunho = (chave: string, texto: string) => { rascunhos.set(chave, texto); };
-export const lerRascunho = (chave: string) => rascunhos.get(chave) ?? '';
 export function useRascunho(chave: string): [string, (v: string) => void] {
   const [valor, setValor] = useState(() => rascunhos.get(chave) ?? '');
   return [valor, (v) => { rascunhos.set(chave, v); setValor(v); }];

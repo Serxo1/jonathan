@@ -138,7 +138,7 @@ export function Arquitetura({ retrato, pedir, irAoArquiteto }: { retrato: Retrat
     return (
       <VStack height="100%" vAlign="center" hAlign="center">
         <EmptyState title="Ainda não há desenho de arquitetura" description="Converse com o arquiteto. Ele desenha as partes do sistema e explica o porquê de cada tecnologia."
-          actions={<Button label="Falar com o arquiteto" variant="primary" onClick={irAoArquiteto} />} />
+          actions={<Button label="Voltar à conversa" variant="primary" onClick={irAoArquiteto} />} />
       </VStack>
     );
   }

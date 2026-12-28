@@ -22,12 +22,13 @@ import { Toolbar } from '@astryxdesign/core/Toolbar';
 import { useState } from 'react';
 import type { Ciclo, Etapa, PlanoEmCurso, Problema, ResultadoVerificacao, Retrato, StatusTarefa, Tarefa } from '../core/tipos.ts';
 import type { Pedir } from './App.tsx';
-import { Lista } from './Arquiteto.tsx';
+import { Lista } from './Conversa.tsx';
 import { DialogoDiferenca, type AlvoDiferenca } from './Diferenca.tsx';
 import { NomeModelo } from './Logo.tsx';
 import { Avatar, type Humor } from './Avatar.tsx';
-import { Cursores, presentes, responsavel } from './Cursores.tsx';
+import { Cursores, equipeDa, presentes, responsavel } from './Cursores.tsx';
 import { TesteNaTela } from './TesteNaTela.tsx';
+import { Vivo } from './Vivo.tsx';
 import { api, chamadas, entregas, horario, nomeModelo, STATUS, TIPOS, useRascunho } from './util.ts';
 
 const COLUNAS: { nome: string; status: StatusTarefa[]; vazio: string }[] = [
@@ -52,7 +53,7 @@ const GRAVIDADES: Record<Problema['gravidade'], { nome: string; ordem: number }>
 };
 
 /** Em que passo do ciclo a tarefa está; nada para tarefa sem ciclo ou já encerrada. */
-function passo(t: Tarefa): string | null {
+export function passo(t: Tarefa): string | null {
   if (!t.ciclo || t.status === 'concluida' || t.status === 'cancelada') return null;
   const nome = ETAPAS[t.status === 'atencao' ? 'pessoa' : t.ciclo.etapa].agora;
   return `${nome}, rodada ${t.ciclo.rodada}`;
@@ -78,10 +79,19 @@ function cancelada(t: Tarefa, todas: Tarefa[]): string | null {
 }
 
 const HUMOR: Record<StatusTarefa, Humor> = { aguardando: 'esperando', rodando: 'trabalhando', atencao: 'duvida', concluida: 'feliz', cancelada: 'esperando' };
-/** Quem está cuidando da tarefa, com a expressão do estado dela. */
-function Rosto({ t, tamanho }: { t: Tarefa; tamanho: number }) {
-  const { nome, familia } = responsavel(t);
-  return <Avatar nome={nome} familia={familia} humor={t.naFila ? 'esperando' : HUMOR[t.status]} tamanho={tamanho} rotulo={`${nome}, ${STATUS[t.status].nome.toLowerCase()}`} />;
+/** As fotos de quem trabalha na tarefa, lado a lado. Só acende a de quem está com ela agora; ninguém troca de lugar. */
+export function Rosto({ t, tamanho }: { t: Tarefa; tamanho: number }) {
+  const equipe = equipeDa(t);
+  const alguem = equipe.some((p) => p.ativo);
+  return (
+    <HStack vAlign="center" style={{ flexShrink: 0 }}>
+      {equipe.map((p, i) => (
+        <span key={p.nome} data-pessoa={p.nome} style={{ display: 'inline-flex', marginInlineStart: i ? -tamanho * 0.28 : 0, zIndex: p.ativo ? 1 : 0, position: 'relative', opacity: alguem && !p.ativo ? 0.45 : 1, transform: p.ativo && equipe.length > 1 ? 'scale(1.08)' : undefined, transition: 'opacity 400ms ease, transform 400ms ease' }}>
+          <Avatar nome={p.nome} familia={p.familia} humor={p.ativo ? (t.naFila ? 'esperando' : 'trabalhando') : i === 0 && !alguem ? HUMOR[t.status] : 'esperando'} tamanho={tamanho} rotulo={i === 0 ? `${p.nome}, ${STATUS[t.status].nome.toLowerCase()}` : p.nome} />
+        </span>
+      ))}
+    </HStack>
+  );
 }
 
 /** Tarefas ainda na fila que nunca começariam sem esta. */
@@ -90,7 +100,7 @@ function dependentes(id: string, todas: Tarefa[], vistas = new Set<string>()): s
   return [...vistas];
 }
 
-function espera(t: Tarefa, todas: Tarefa[]): string | null {
+export function espera(t: Tarefa, todas: Tarefa[]): string | null {
   if (t.status !== 'aguardando') return null;
   if ((t.liberaEm ?? 0) > Date.now()) return `Espera a cota voltar, ${horario(t.liberaEm!)}`;
   const parada = cancelada(t, todas);
@@ -99,10 +109,10 @@ function espera(t: Tarefa, todas: Tarefa[]): string | null {
   return faltam.length ? `Espera ${faltam.join(', ')}` : 'Pronta para começar';
 }
 
-export function Quadro({ retrato, pedir, irAoArquiteto }: { retrato: Retrato; pedir: Pedir; irAoArquiteto: () => void }) {
+export function Quadro({ retrato, pedir, abrir, irAoArquiteto }: { retrato: Retrato; pedir: Pedir; /** Tarefa que já entra aberta. */ abrir?: string; irAoArquiteto: () => void }) {
   const { workspace, estado } = retrato;
   const [setor, setSetor] = useState('todos');
-  const [aberta, setAberta] = useState<string | null>(null);
+  const [aberta, setAberta] = useState<string | null>(abrir ?? null);
   const setores = [...new Set(estado.tarefas.map((t) => t.setor))].sort();
   const visiveis = estado.tarefas.filter((t) => setor === 'todos' || t.setor === setor);
   const selecionada = estado.tarefas.find((t) => t.id === aberta);
@@ -115,8 +125,8 @@ export function Quadro({ retrato, pedir, irAoArquiteto }: { retrato: Retrato; pe
   if (!estado.tarefas.length) {
     return (
       <VStack height="100%" vAlign="center" hAlign="center">
-        <EmptyState title="O quadro está vazio" description="Converse com o arquiteto. Quando você aprovar um plano, as tarefas aparecem aqui."
-          actions={<Button label="Falar com o arquiteto" variant="primary" onClick={irAoArquiteto} />} />
+        <EmptyState title="O quadro está vazio" description="Quando você aprovar um plano, as tarefas aparecem aqui."
+          actions={<Button label="Voltar à conversa" variant="primary" onClick={irAoArquiteto} />} />
       </VStack>
     );
   }
@@ -168,11 +178,11 @@ export function Quadro({ retrato, pedir, irAoArquiteto }: { retrato: Retrato; pe
                       {tarefas.length ? tarefas.map((t) => (
                         <ClickableCard key={t.id} data-tarefa={t.id} label={`Abrir ${t.id}: ${t.titulo}`} padding={3} onClick={() => setAberta(t.id)}>
                           <VStack gap={2}>
-                            <HStack gap={2} vAlign="center">
+                            <HStack gap={2} vAlign="center" hAlign="between">
                               <Rosto t={t} tamanho={26} />
-                              <Text type="supporting" color="secondary">{t.id}, {responsavel(t).nome}</Text>
                               <Token size="sm" label={t.setor} />
                             </HStack>
+                            <Text type="supporting" color="secondary" maxLines={1}>{t.id}, {t.agente}</Text>
                             <Text weight="medium" maxLines={3}>{t.titulo}</Text>
                             {t.resgatando ? <Text type="supporting">O arquiteto está procurando uma saída</Text> : t.naFila ? <Text type="supporting">Esperando vaga no computador</Text> : passo(t) ? <Text type="supporting">{passo(t)}</Text> : null}
                             {t.status !== 'aguardando' && responsavel(t).modelo
@@ -204,7 +214,7 @@ export function Quadro({ retrato, pedir, irAoArquiteto }: { retrato: Retrato; pe
 type VerMudancas = (alvo: AlvoDiferenca, titulo: string) => void;
 
 /** Resumo de um plano em curso e o que dá para fazer com o trabalho dele. */
-function Faixa({ p, retrato, pedir, verMudancas, aoEntregar }: { p: PlanoEmCurso; retrato: Retrato; pedir: Pedir; verMudancas: VerMudancas; aoEntregar: (texto: string) => void }) {
+export function Faixa({ p, semTitulo, retrato, pedir, verMudancas, aoEntregar }: { p: PlanoEmCurso; semTitulo?: boolean; retrato: Retrato; pedir: Pedir; verMudancas: VerMudancas; aoEntregar: (texto: string) => void }) {
   const id = retrato.workspace.id;
   const { github } = retrato.git;
   const [confirmar, setConfirmar] = useState<'pr' | 'juntar' | 'descartar' | null>(null);
@@ -226,7 +236,7 @@ function Faixa({ p, retrato, pedir, verMudancas, aoEntregar }: { p: PlanoEmCurso
     <Card padding={3}>
       <VStack gap={2}>
         <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap">
-          <Text weight="medium" maxLines={2}>{p.id}: {p.objetivo}</Text>
+          {semTitulo ? null : <Text weight="medium" maxLines={2}>{p.id}: {p.objetivo}</Text>}
           <Text type="supporting" color="secondary">{p.entregando ? 'Entregando' : p.verificando ? 'Conferindo o conjunto' : pronto ? 'Pronto para você entregar' : 'Em andamento'}, {feitas} de {tarefas.length} {tarefas.length === 1 ? 'tarefa' : 'tarefas'}</Text>
         </HStack>
         <ProgressBar label={`Progresso do plano ${p.id}`} isLabelHidden value={feitas} max={Math.max(1, tarefas.length)} variant={pronto ? 'success' : 'accent'} />
@@ -295,6 +305,7 @@ function DoCiclo({ t, ciclo, projeto, fotos }: { t: Tarefa; ciclo: Ciclo; projet
     <VStack gap={3}>
       {passo(t) ? <Text weight="medium">{passo(t)}</Text> : null}
       {ciclo.verificacoes.length ? <Verificacoes lista={ciclo.verificacoes} /> : null}
+      <Vivo tarefa={t.id} projeto={projeto} />
       {ciclo.roteiros?.length ? <TesteNaTela projeto={projeto} resultados={ciclo.roteiros} existentes={fotos} /> : null}
       {parecer ? (
         <VStack gap={2}>
@@ -342,7 +353,7 @@ function Detalhe({ t, retrato, pedir, verMudancas, fechar }: { t: Tarefa; retrat
   return (
     <VStack gap={4}>
       <HStack gap={2} vAlign="center" hAlign="between">
-        <HStack gap={3} vAlign="center"><Rosto t={t} tamanho={40} /><Text color="secondary">{t.id}, {responsavel(t).nome}, {STATUS[t.status].nome.toLowerCase()}</Text></HStack>
+        <HStack gap={3} vAlign="center"><Rosto t={t} tamanho={40} /><Text color="secondary">{t.id}, {t.agente}, {STATUS[t.status].nome.toLowerCase()}</Text></HStack>
         <Button label="Fechar" size="sm" variant="ghost" onClick={fechar} />
       </HStack>
       <Heading level={3} accessibilityLevel={2}>{t.titulo}</Heading>

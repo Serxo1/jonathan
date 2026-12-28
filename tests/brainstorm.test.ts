@@ -28,7 +28,7 @@ test('os esquemas são estritos: tudo obrigatório e nada a mais', () => {
 });
 
 test('o prompt corta o começo da conversa longa e ignora erros', () => {
-  const p = promptBrainstorm(estado({ brainstorm: [fala('1', 'ANTIGA ' + 'a'.repeat(40_000)), fala('2', 'b'.repeat(40_000)), fala('3', 'ULTIMA'), fala('4', 'FALHOU', true)] }), 'sinais-x');
+  const p = promptBrainstorm(estado({ mensagens: [fala('1', 'ANTIGA ' + 'a'.repeat(40_000)), fala('2', 'b'.repeat(40_000)), fala('3', 'ULTIMA'), fala('4', 'FALHOU', true)] }), 'sinais-x');
   assert.match(p, /começo da conversa foi omitido/);
   assert.match(p, /ULTIMA/);
   assert.match(p, /sinais-x/);
